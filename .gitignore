@@ -218,3 +218,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ============================================================
+# Projeto Pipeline de Imóveis de São Paulo
+# ============================================================
+
+# Configurações locais do Databricks
+.databricks/
+
+# Variações de arquivos de ambiente
+.env.*
+!.env.example
+
+# Bases de dados locais
+data/raw/
+data/processed/
+data/external/
+
+# Arquivos de dados grandes
+*.xlsx
+*.xls
+*.zip
+*.parquet
