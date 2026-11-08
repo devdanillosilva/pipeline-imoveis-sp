@@ -51,7 +51,7 @@ if len(arquivos_ano) > 1:
         "O primeiro será utilizado."
     )
 
-caminho_arquivo = arquivos_ano[0].path
+caminho_arquivo = arquivos_ano[0].path.replace("dbfs:", "", 1)
 
 print(f"\nArquivo selecionado: {caminho_arquivo}")
 
