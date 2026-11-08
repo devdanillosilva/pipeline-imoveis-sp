@@ -370,6 +370,77 @@ if not df_abas.empty:
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Validação das colunas além do schema canônico
+# MAGIC
+# MAGIC Esta etapa verifica se as colunas posteriores à posição 28
+# MAGIC possuem algum valor ou se são apenas formatação residual do Excel.
+
+# COMMAND ----------
+
+validacao_colunas_extras = []
+
+for arquivo in arquivos_excel:
+    caminho_arquivo = arquivo.path.replace("dbfs:", "", 1)
+    ano = extrair_ano(arquivo.name)
+
+    workbook = load_workbook(
+        filename=caminho_arquivo,
+        read_only=True,
+        data_only=True,
+    )
+
+    for nome_aba in workbook.sheetnames:
+        if not aba_mensal(nome_aba):
+            continue
+
+        worksheet = workbook[nome_aba]
+        primeira_linha = obter_primeira_linha(worksheet)
+        quantidade_colunas = len(primeira_linha)
+
+        if quantidade_colunas <= len(COLUNAS_CANONICAS):
+            continue
+
+        for posicao in range(
+            len(COLUNAS_CANONICAS) + 1,
+            quantidade_colunas + 1,
+        ):
+            valores_nao_vazios = []
+            quantidade_nao_vazios = 0
+
+            for linha in worksheet.iter_rows(
+                min_col=posicao,
+                max_col=posicao,
+                values_only=True,
+            ):
+                valor = linha[0]
+
+                if valor is not None and str(valor).strip() != "":
+                    quantidade_nao_vazios += 1
+
+                    if len(valores_nao_vazios) < 5:
+                        valores_nao_vazios.append(valor)
+
+            validacao_colunas_extras.append(
+                {
+                    "arquivo": arquivo.name,
+                    "ano": ano,
+                    "aba": nome_aba,
+                    "posicao_coluna": posicao,
+                    "quantidade_valores_nao_vazios": quantidade_nao_vazios,
+                    "exemplos": str(valores_nao_vazios),
+                }
+            )
+
+    workbook.close()
+
+df_colunas_extras = pd.DataFrame(validacao_colunas_extras)
+
+print("Validação das colunas extras:")
+display(df_colunas_extras)
+
+# COMMAND ----------
+
 print("Inventário de schemas concluído com sucesso.")
 print(
     "Use os resultados para definir as regras de leitura "
