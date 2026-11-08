@@ -75,10 +75,13 @@ print("Dimensões das abas:")
 for nome_aba in workbook.sheetnames:
     worksheet = workbook[nome_aba]
 
+    dimensao = worksheet.calculate_dimension(force=True)
+
     print(
         f"- {nome_aba}: "
         f"{worksheet.max_row} linhas e "
-        f"{worksheet.max_column} colunas"
+        f"{worksheet.max_column} colunas "
+        f"({dimensao})"
     )
 
 # COMMAND ----------
