@@ -2,15 +2,15 @@
 # MAGIC %md
 # MAGIC # 04 — Transformação Silver do ITBI
 # MAGIC
-# MAGIC Este notebook transforma a tabela Bronze em uma tabela Silver:
+# MAGIC Este notebook:
 # MAGIC
-# MAGIC - tipa datas, valores monetários e medidas;
+# MAGIC - lê a tabela Delta Bronze;
+# MAGIC - converte datas e valores com tolerância a dados inválidos;
 # MAGIC - padroniza SQL, CEP e textos;
-# MAGIC - separa códigos e descrições;
-# MAGIC - classifica os casos da coluna extra 29;
-# MAGIC - cria identificadores de rastreabilidade;
-# MAGIC - adiciona indicadores de qualidade;
-# MAGIC - valida a quantidade de registros gravados.
+# MAGIC - classifica a coluna extra de ACC;
+# MAGIC - cria indicadores de qualidade;
+# MAGIC - grava a tabela Delta Silver;
+# MAGIC - mantém a rastreabilidade até a linha original do Excel.
 
 # COMMAND ----------
 
@@ -27,8 +27,8 @@ DATA_HORA_TRANSFORMACAO_UTC = datetime.now(
     timezone.utc
 ).replace(tzinfo=None)
 
-print(f"Origem: {TABELA_BRONZE}")
-print(f"Destino: {TABELA_SILVER}")
+print(f"Tabela de origem: {TABELA_BRONZE}")
+print(f"Tabela de destino: {TABELA_SILVER}")
 print(f"Versão das regras: {VERSAO_REGRA_SILVER}")
 
 # COMMAND ----------
@@ -53,7 +53,10 @@ def texto_presente(nome_coluna):
     )
 
 
-def texto_padronizado(nome_coluna, converter_maiusculo=True):
+def texto_padronizado(
+    nome_coluna,
+    converter_maiusculo=True,
+):
     texto = F.trim(
         F.regexp_replace(
             F.col(nome_coluna),
@@ -63,7 +66,7 @@ def texto_padronizado(nome_coluna, converter_maiusculo=True):
     )
 
     texto = F.when(
-        (texto == "") | texto.isNull(),
+        texto.isNull() | (texto == ""),
         F.lit(None),
     ).otherwise(texto)
 
@@ -73,7 +76,10 @@ def texto_padronizado(nome_coluna, converter_maiusculo=True):
     return texto
 
 
-def identificador_numerico(nome_coluna, tamanho=None):
+def identificador_numerico(
+    nome_coluna,
+    tamanho=None,
+):
     valor_sem_decimal = F.regexp_replace(
         F.trim(F.col(nome_coluna)),
         r"\.0+$",
@@ -99,7 +105,11 @@ def identificador_numerico(nome_coluna, tamanho=None):
             )
             .when(
                 F.length(resultado) < tamanho,
-                F.lpad(resultado, tamanho, "0"),
+                F.lpad(
+                    resultado,
+                    tamanho,
+                    "0",
+                ),
             )
             .otherwise(resultado)
         )
@@ -107,7 +117,10 @@ def identificador_numerico(nome_coluna, tamanho=None):
     return resultado
 
 
-def try_decimal(nome_coluna, tipo_decimal):
+def try_decimal(
+    nome_coluna,
+    tipo_decimal,
+):
     return F.expr(
         f"try_cast(`{nome_coluna}` as {tipo_decimal})"
     )
@@ -115,13 +128,34 @@ def try_decimal(nome_coluna, tipo_decimal):
 
 def try_inteiro_de_decimal(nome_coluna):
     return F.expr(
-        f"cast(try_cast(`{nome_coluna}` as double) as int)"
+        f"""
+        cast(
+            try_cast(`{nome_coluna}` as double)
+            as int
+        )
+        """
     )
 
 
 def try_long_de_decimal(nome_coluna):
     return F.expr(
-        f"cast(try_cast(`{nome_coluna}` as double) as bigint)"
+        f"""
+        cast(
+            try_cast(`{nome_coluna}` as double)
+            as bigint
+        )
+        """
+    )
+
+
+def try_data(nome_coluna):
+    return F.expr(
+        f"""
+        cast(
+            try_cast(`{nome_coluna}` as timestamp)
+            as date
+        )
+        """
     )
 
 # COMMAND ----------
@@ -143,7 +177,10 @@ mapa_meses = F.create_map(
             "NOV": 11,
             "DEZ": 12,
         }.items()
-        for item in (F.lit(mes), F.lit(numero))
+        for item in (
+            F.lit(mes),
+            F.lit(numero),
+        )
     ]
 )
 
@@ -152,7 +189,7 @@ mapa_meses = F.create_map(
 df_trabalho = (
     df_bronze
 
-    # Identificadores e endereço
+    # Identificação do imóvel
     .withColumn(
         "_numero_cadastro_sql",
         identificador_numerico(
@@ -182,7 +219,10 @@ df_trabalho = (
     )
     .withColumn(
         "_cep",
-        identificador_numerico("cep", tamanho=8),
+        identificador_numerico(
+            "cep",
+            tamanho=8,
+        ),
     )
 
     # Natureza da transação
@@ -199,7 +239,8 @@ df_trabalho = (
                     natureza_transacao,
                     '^\\\\s*([0-9]+)',
                     1
-                ) as int
+                )
+                as int
             )
             """
         ),
@@ -210,14 +251,14 @@ df_trabalho = (
             F.trim(
                 F.regexp_replace(
                     F.col("natureza_transacao"),
-                    r"^\s*[0-9]+\s*\.\s*",
+                    r"^\s*[0-9]+\s*[\.-]\s*",
                     "",
                 )
             )
         ),
     )
 
-    # Valores e data
+    # Valores e data da transação
     .withColumn(
         "_valor_transacao_declarado",
         try_decimal(
@@ -227,9 +268,7 @@ df_trabalho = (
     )
     .withColumn(
         "_data_transacao",
-        F.to_date(
-            F.to_timestamp(F.col("data_transacao"))
-        ),
+        try_data("data_transacao"),
     )
     .withColumn(
         "_valor_venal_referencia",
@@ -274,7 +313,8 @@ df_trabalho = (
                     tipo_financiamento,
                     '^\\\\s*([0-9]+)',
                     1
-                ) as int
+                )
+                as int
             )
             """
         ),
@@ -285,7 +325,7 @@ df_trabalho = (
             F.trim(
                 F.regexp_replace(
                     F.col("tipo_financiamento"),
-                    r"^\s*[0-9]+\s*\.\s*",
+                    r"^\s*[0-9]+\s*[\.-]\s*",
                     "",
                 )
             )
@@ -299,32 +339,43 @@ df_trabalho = (
         ),
     )
 
-    # Registro e situação cadastral
+    # Registro do imóvel
     .withColumn(
         "_cartorio_registro",
         texto_padronizado("cartorio_registro"),
     )
     .withColumn(
         "_matricula_imovel",
-        identificador_numerico("matricula_imovel"),
+        identificador_numerico(
+            "matricula_imovel"
+        ),
     )
     .withColumn(
         "_situacao_sql",
         texto_padronizado("situacao_sql"),
     )
 
-    # Características do imóvel
+    # Características físicas
     .withColumn(
         "_area_terreno_m2",
-        try_decimal("area_terreno_m2", "decimal(18,4)"),
+        try_decimal(
+            "area_terreno_m2",
+            "decimal(18,4)",
+        ),
     )
     .withColumn(
         "_testada_m",
-        try_decimal("testada_m", "decimal(18,4)"),
+        try_decimal(
+            "testada_m",
+            "decimal(18,4)",
+        ),
     )
     .withColumn(
         "_fracao_ideal",
-        try_decimal("fracao_ideal", "decimal(18,8)"),
+        try_decimal(
+            "fracao_ideal",
+            "decimal(18,8)",
+        ),
     )
     .withColumn(
         "_area_construida_m2",
@@ -339,7 +390,9 @@ df_trabalho = (
     )
     .withColumn(
         "_descricao_uso_iptu",
-        texto_padronizado("descricao_uso_iptu"),
+        texto_padronizado(
+            "descricao_uso_iptu"
+        ),
     )
     .withColumn(
         "_padrao_iptu",
@@ -347,7 +400,9 @@ df_trabalho = (
     )
     .withColumn(
         "_descricao_padrao_iptu",
-        texto_padronizado("descricao_padrao_iptu"),
+        texto_padronizado(
+            "descricao_padrao_iptu"
+        ),
     )
     .withColumn(
         "_acc_iptu",
@@ -355,10 +410,12 @@ df_trabalho = (
     )
     .withColumn(
         "_acc_iptu_extra",
-        try_inteiro_de_decimal("valor_extra_29"),
+        try_inteiro_de_decimal(
+            "valor_extra_29"
+        ),
     )
 
-    # Mês indicado pela aba
+    # Mês indicado pela aba do Excel
     .withColumn(
         "_mes_aba_numero",
         mapa_meses[F.col("mes_aba")],
@@ -398,12 +455,18 @@ df_trabalho = (
 # COMMAND ----------
 
 campos_tipados = [
-    ("numero_imovel", "_numero_imovel"),
+    (
+        "numero_imovel",
+        "_numero_imovel",
+    ),
     (
         "valor_transacao_declarado",
         "_valor_transacao_declarado",
     ),
-    ("data_transacao", "_data_transacao"),
+    (
+        "data_transacao",
+        "_data_transacao",
+    ),
     (
         "valor_venal_referencia",
         "_valor_venal_referencia",
@@ -416,16 +479,46 @@ campos_tipados = [
         "valor_venal_referencia_proporcional",
         "_valor_venal_referencia_proporcional",
     ),
-    ("base_calculo_adotada", "_base_calculo_adotada"),
-    ("valor_financiado", "_valor_financiado"),
-    ("area_terreno_m2", "_area_terreno_m2"),
-    ("testada_m", "_testada_m"),
-    ("fracao_ideal", "_fracao_ideal"),
-    ("area_construida_m2", "_area_construida_m2"),
-    ("uso_iptu", "_uso_iptu"),
-    ("padrao_iptu", "_padrao_iptu"),
-    ("acc_iptu", "_acc_iptu"),
-    ("valor_extra_29", "_acc_iptu_extra"),
+    (
+        "base_calculo_adotada",
+        "_base_calculo_adotada",
+    ),
+    (
+        "valor_financiado",
+        "_valor_financiado",
+    ),
+    (
+        "area_terreno_m2",
+        "_area_terreno_m2",
+    ),
+    (
+        "testada_m",
+        "_testada_m",
+    ),
+    (
+        "fracao_ideal",
+        "_fracao_ideal",
+    ),
+    (
+        "area_construida_m2",
+        "_area_construida_m2",
+    ),
+    (
+        "uso_iptu",
+        "_uso_iptu",
+    ),
+    (
+        "padrao_iptu",
+        "_padrao_iptu",
+    ),
+    (
+        "acc_iptu",
+        "_acc_iptu",
+    ),
+    (
+        "valor_extra_29",
+        "_acc_iptu_extra",
+    ),
 ]
 
 expressoes_falha = [
@@ -434,15 +527,66 @@ expressoes_falha = [
         & F.col(coluna_tipificada).isNull(),
         F.lit(1),
     ).otherwise(F.lit(0))
-    for coluna_bruta, coluna_tipificada in campos_tipados
+    for coluna_bruta, coluna_tipificada
+    in campos_tipados
 ]
 
 df_trabalho = df_trabalho.withColumn(
     "_quantidade_falhas_tipagem",
     reduce(
-        lambda acumulado, item: acumulado + item,
+        lambda acumulado, item:
+            acumulado + item,
         expressoes_falha,
     ),
+)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Diagnóstico de datas inválidas
+# MAGIC
+# MAGIC Valores inválidos são convertidos para nulo na Silver,
+# MAGIC mas permanecem preservados na Bronze.
+
+# COMMAND ----------
+
+df_datas_invalidas = (
+    df_trabalho
+    .filter(
+        texto_presente("data_transacao")
+        & F.col("_data_transacao").isNull()
+    )
+)
+
+quantidade_datas_invalidas = (
+    df_datas_invalidas.count()
+)
+
+print(
+    "Quantidade de registros com data inválida: "
+    f"{quantidade_datas_invalidas:,}"
+)
+
+display(
+    df_datas_invalidas
+    .select(
+        "arquivo_origem",
+        "aba_origem",
+        "numero_linha_origem",
+        "numero_cadastro_sql",
+        "nome_logradouro",
+        "natureza_transacao",
+        "valor_transacao_declarado",
+        "data_transacao",
+        "valor_venal_referencia",
+        "base_calculo_adotada",
+    )
+    .orderBy(
+        "arquivo_origem",
+        "aba_origem",
+        "numero_linha_origem",
+    )
+    .limit(100)
 )
 
 # COMMAND ----------
@@ -498,7 +642,9 @@ id_registro = F.sha2(
         "||",
         F.col("arquivo_origem"),
         F.col("aba_origem"),
-        F.col("numero_linha_origem").cast("string"),
+        F.col(
+            "numero_linha_origem"
+        ).cast("string"),
     ),
     256,
 )
@@ -512,9 +658,15 @@ df_silver = df_trabalho.select(
     F.col("_numero_cadastro_sql").alias(
         "numero_cadastro_sql"
     ),
-    F.col("_nome_logradouro").alias("nome_logradouro"),
-    F.col("_numero_imovel").alias("numero_imovel"),
-    F.col("_complemento").alias("complemento"),
+    F.col("_nome_logradouro").alias(
+        "nome_logradouro"
+    ),
+    F.col("_numero_imovel").alias(
+        "numero_imovel"
+    ),
+    F.col("_complemento").alias(
+        "complemento"
+    ),
     F.col("_bairro").alias("bairro"),
     F.col("_referencia").alias("referencia"),
     F.col("_cep").alias("cep"),
@@ -532,16 +684,26 @@ df_silver = df_trabalho.select(
     F.col("_valor_transacao_declarado").alias(
         "valor_transacao_declarado"
     ),
-    F.col("_data_transacao").alias("data_transacao"),
-    F.year("_data_transacao").alias("ano_transacao"),
-    F.month("_data_transacao").alias("mes_transacao"),
+    F.col("_data_transacao").alias(
+        "data_transacao"
+    ),
+    F.year("_data_transacao").alias(
+        "ano_transacao"
+    ),
+    F.month("_data_transacao").alias(
+        "mes_transacao"
+    ),
     F.col("_valor_venal_referencia").alias(
         "valor_venal_referencia"
     ),
-    F.col("_proporcao_transmitida_percentual").alias(
+    F.col(
+        "_proporcao_transmitida_percentual"
+    ).alias(
         "proporcao_transmitida_percentual"
     ),
-    F.col("_valor_venal_referencia_proporcional").alias(
+    F.col(
+        "_valor_venal_referencia_proporcional"
+    ).alias(
         "valor_venal_referencia_proporcional"
     ),
     F.col("_base_calculo_adotada").alias(
@@ -554,7 +716,9 @@ df_silver = df_trabalho.select(
     F.col("_tipo_financiamento_codigo").alias(
         "tipo_financiamento_codigo"
     ),
-    F.col("_tipo_financiamento_descricao").alias(
+    F.col(
+        "_tipo_financiamento_descricao"
+    ).alias(
         "tipo_financiamento_descricao"
     ),
     F.col("_valor_financiado").alias(
@@ -567,11 +731,17 @@ df_silver = df_trabalho.select(
     F.col("_matricula_imovel").alias(
         "matricula_imovel"
     ),
-    F.col("_situacao_sql").alias("situacao_sql"),
+    F.col("_situacao_sql").alias(
+        "situacao_sql"
+    ),
 
-    F.col("_area_terreno_m2").alias("area_terreno_m2"),
+    F.col("_area_terreno_m2").alias(
+        "area_terreno_m2"
+    ),
     F.col("_testada_m").alias("testada_m"),
-    F.col("_fracao_ideal").alias("fracao_ideal"),
+    F.col("_fracao_ideal").alias(
+        "fracao_ideal"
+    ),
     F.col("_area_construida_m2").alias(
         "area_construida_m2"
     ),
@@ -579,12 +749,16 @@ df_silver = df_trabalho.select(
     F.col("_descricao_uso_iptu").alias(
         "descricao_uso_iptu"
     ),
-    F.col("_padrao_iptu").alias("padrao_iptu"),
+    F.col("_padrao_iptu").alias(
+        "padrao_iptu"
+    ),
     F.col("_descricao_padrao_iptu").alias(
         "descricao_padrao_iptu"
     ),
     F.col("_acc_iptu").alias("acc_iptu"),
-    F.col("_acc_iptu_extra").alias("acc_iptu_extra"),
+    F.col("_acc_iptu_extra").alias(
+        "acc_iptu_extra"
+    ),
     F.col("_acc_iptu_referencia").alias(
         "acc_iptu_referencia"
     ),
@@ -596,7 +770,9 @@ df_silver = df_trabalho.select(
     F.col("aba_origem"),
     F.col("ano_arquivo"),
     F.col("mes_aba"),
-    F.col("_mes_aba_numero").alias("mes_aba_numero"),
+    F.col("_mes_aba_numero").alias(
+        "mes_aba_numero"
+    ),
     F.col("numero_linha_origem"),
     F.col("quantidade_colunas_origem"),
     F.col("id_lote_ingestao"),
@@ -605,14 +781,17 @@ df_silver = df_trabalho.select(
     (
         F.col("_numero_cadastro_sql").isNotNull()
         & (
-            F.length(F.col("_numero_cadastro_sql"))
-            == 11
+            F.length(
+                F.col("_numero_cadastro_sql")
+            ) == 11
         )
     ).alias("flag_sql_11_digitos"),
 
     (
         F.col("_cep").isNotNull()
-        & (F.length(F.col("_cep")) == 8)
+        & (
+            F.length(F.col("_cep")) == 8
+        )
     ).alias("flag_cep_8_digitos"),
 
     F.col("_data_transacao").isNotNull().alias(
@@ -625,7 +804,9 @@ df_silver = df_trabalho.select(
             F.year(F.col("_data_transacao"))
             != F.col("ano_arquivo")
         )
-    ).alias("flag_data_ano_diferente_arquivo"),
+    ).alias(
+        "flag_data_ano_diferente_arquivo"
+    ),
 
     (
         F.col("_data_transacao").isNotNull()
@@ -634,18 +815,26 @@ df_silver = df_trabalho.select(
             F.month(F.col("_data_transacao"))
             != F.col("_mes_aba_numero")
         )
-    ).alias("flag_data_mes_diferente_aba"),
+    ).alias(
+        "flag_data_mes_diferente_aba"
+    ),
 
     (
-        F.col("_valor_transacao_declarado").isNotNull()
+        F.col(
+            "_valor_transacao_declarado"
+        ).isNotNull()
         & (
-            F.col("_valor_transacao_declarado")
-            > F.lit(0)
+            F.col(
+                "_valor_transacao_declarado"
+            ) > F.lit(0)
         )
-    ).alias("flag_valor_transacao_positivo"),
+    ).alias(
+        "flag_valor_transacao_positivo"
+    ),
 
     (
-        F.col("_status_acc_iptu") == "CONFLITO"
+        F.col("_status_acc_iptu")
+        == F.lit("CONFLITO")
     ).alias("flag_acc_iptu_conflito"),
 
     F.col("_quantidade_falhas_tipagem").alias(
@@ -656,15 +845,17 @@ df_silver = df_trabalho.select(
         "versao_regra_silver"
     ),
 
-    F.lit(DATA_HORA_TRANSFORMACAO_UTC)
-    .cast("timestamp")
-    .alias("data_hora_transformacao_utc"),
+    F.lit(
+        DATA_HORA_TRANSFORMACAO_UTC
+    ).cast("timestamp").alias(
+        "data_hora_transformacao_utc"
+    ),
 )
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Gravação da tabela Silver
+# MAGIC ## Gravação da tabela Delta Silver
 
 # COMMAND ----------
 
@@ -690,24 +881,28 @@ print(f"Total da Silver: {total_silver:,}")
 
 if total_bronze != total_silver:
     raise ValueError(
-        "A quantidade de registros da Silver é diferente "
-        "da quantidade da Bronze."
+        "A quantidade de registros da Silver "
+        "é diferente da quantidade da Bronze."
     )
 
 print("Contagem entre Bronze e Silver validada.")
 
 # COMMAND ----------
 
-total_ids = df_silver_delta.select(
-    "id_registro"
-).distinct().count()
+total_ids = (
+    df_silver_delta
+    .select("id_registro")
+    .distinct()
+    .count()
+)
 
 print(f"Registros na Silver: {total_silver:,}")
 print(f"IDs distintos: {total_ids:,}")
 
 if total_ids != total_silver:
     raise ValueError(
-        "Foram encontrados IDs de rastreabilidade duplicados."
+        "Foram encontrados IDs de "
+        "rastreabilidade duplicados."
     )
 
 print("IDs de rastreabilidade validados.")
@@ -720,7 +915,9 @@ display(
     df_silver_delta
     .groupBy("ano_arquivo")
     .agg(
-        F.count("*").alias("quantidade_registros"),
+        F.count("*").alias(
+            "quantidade_registros"
+        ),
 
         F.sum(
             F.when(
@@ -738,7 +935,9 @@ display(
 
         F.sum(
             F.when(
-                ~F.col("flag_data_transacao_valida"),
+                ~F.col(
+                    "flag_data_transacao_valida"
+                ),
                 1,
             ).otherwise(0)
         ).alias("data_invalida"),
@@ -763,10 +962,14 @@ display(
 
         F.sum(
             F.when(
-                F.col("quantidade_falhas_tipagem") > 0,
+                F.col(
+                    "quantidade_falhas_tipagem"
+                ) > 0,
                 1,
             ).otherwise(0)
-        ).alias("registros_com_falha_tipagem"),
+        ).alias(
+            "registros_com_falha_tipagem"
+        ),
 
         F.sum(
             "quantidade_falhas_tipagem"
@@ -792,7 +995,9 @@ print("Registros com conflito no ACC:")
 
 display(
     df_silver_delta
-    .filter(F.col("flag_acc_iptu_conflito"))
+    .filter(
+        F.col("flag_acc_iptu_conflito")
+    )
     .select(
         "arquivo_origem",
         "aba_origem",
