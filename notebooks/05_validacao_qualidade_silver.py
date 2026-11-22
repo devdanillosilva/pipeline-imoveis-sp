@@ -1,15 +1,9 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 05 — Validação de qualidade da camada Silver
+# MAGIC # 05 — Validação de qualidade da Silver
 # MAGIC
-# MAGIC Este notebook:
-# MAGIC
-# MAGIC - compara os valores brutos da Bronze com os valores tipados da Silver;
-# MAGIC - identifica exatamente quais campos falharam;
-# MAGIC - classifica registros com estrutura deslocada;
-# MAGIC - preserva falhas isoladas para análises que não dependam do campo;
-# MAGIC - cria uma tabela de exceções;
-# MAGIC - cria uma view com os registros elegíveis para a Gold.
+# MAGIC Identifica campos inválidos, cria uma tabela de
+# MAGIC exceções e uma view elegível para a camada Gold.
 
 # COMMAND ----------
 
@@ -17,11 +11,9 @@ from pyspark.sql import functions as F
 
 TABELA_BRONZE = "workspace.bronze.itbi_transacoes_raw"
 TABELA_SILVER = "workspace.silver.itbi_transacoes_tratadas"
-
 TABELA_EXCECOES = (
     "workspace.silver.itbi_excecoes_qualidade"
 )
-
 VIEW_ELEGIVEIS_GOLD = (
     "workspace.silver.vw_itbi_transacoes_elegiveis_gold"
 )
@@ -74,11 +66,6 @@ def falha_tipagem(
 # COMMAND ----------
 
 mapeamento_tipagem = [
-    (
-        "numero_imovel",
-        "numero_imovel",
-        "numero_imovel",
-    ),
     (
         "valor_transacao_declarado",
         "valor_transacao_declarado",
@@ -183,7 +170,7 @@ quantidade_falhas_silver = (
 )
 
 print(
-    "Registros com falha informados pela Silver: "
+    "Registros com falha na Silver: "
     f"{quantidade_falhas_silver:,}"
 )
 
@@ -226,12 +213,6 @@ df_comparacao = (
             F.col("_campos_com_falha")
         ),
     )
-)
-
-# COMMAND ----------
-
-df_comparacao = (
-    df_comparacao
     .withColumn(
         "_status_qualidade",
         F.when(
@@ -252,20 +233,7 @@ df_comparacao = (
             ),
             F.lit("ESTRUTURA_DESLOCADA"),
         )
-        .when(
-            F.col(
-                "s.quantidade_falhas_tipagem"
-            ) == 1,
-            F.lit("FALHA_TIPAGEM_ISOLADA"),
-        )
-        .otherwise(
-            F.lit("REVISAR"),
-        ),
-    )
-    .withColumn(
-        "_elegivel_gold",
-        F.col("_status_qualidade")
-        != F.lit("ESTRUTURA_DESLOCADA"),
+        .otherwise(F.lit("REVISAR")),
     )
 )
 
@@ -290,13 +258,13 @@ df_excecoes = df_comparacao.select(
     F.col("s.numero_cadastro_sql").alias(
         "numero_cadastro_sql"
     ),
-
     F.col("_status_qualidade").alias(
         "status_qualidade"
     ),
-    F.col("_elegivel_gold").alias(
-        "elegivel_gold"
-    ),
+    (
+        F.col("_status_qualidade")
+        != F.lit("ESTRUTURA_DESLOCADA")
+    ).alias("elegivel_gold"),
     F.col("_campos_com_falha").alias(
         "campos_com_falha"
     ),
@@ -311,8 +279,19 @@ df_excecoes = df_comparacao.select(
         "quantidade_falhas_silver"
     ),
 
-    # Valores brutos principais
+    F.col("b.numero_imovel").alias(
+        "numero_imovel_bruto"
+    ),
+    F.col("s.numero_imovel").alias(
+        "numero_imovel"
+    ),
+    F.col("s.numero_imovel_numerico").alias(
+        "numero_imovel_numerico"
+    ),
+
     F.col("b.cep").alias("cep_bruto"),
+    F.col("s.cep").alias("cep_tipado"),
+
     F.col(
         "b.natureza_transacao"
     ).alias(
@@ -324,70 +303,14 @@ df_excecoes = df_comparacao.select(
         "valor_transacao_bruto"
     ),
     F.col(
-        "b.data_transacao"
-    ).alias(
-        "data_transacao_bruta"
-    ),
-    F.col(
-        "b.valor_venal_referencia"
-    ).alias(
-        "valor_venal_referencia_bruto"
-    ),
-    F.col(
-        "b.proporcao_transmitida_percentual"
-    ).alias(
-        "proporcao_transmitida_bruta"
-    ),
-    F.col(
-        "b.valor_venal_referencia_proporcional"
-    ).alias(
-        "valor_venal_proporcional_bruto"
-    ),
-    F.col(
-        "b.base_calculo_adotada"
-    ).alias(
-        "base_calculo_bruta"
-    ),
-    F.col(
-        "b.valor_financiado"
-    ).alias(
-        "valor_financiado_bruto"
-    ),
-    F.col(
-        "b.area_terreno_m2"
-    ).alias(
-        "area_terreno_bruta"
-    ),
-    F.col("b.testada_m").alias(
-        "testada_bruta"
-    ),
-    F.col("b.fracao_ideal").alias(
-        "fracao_ideal_bruta"
-    ),
-    F.col(
-        "b.area_construida_m2"
-    ).alias(
-        "area_construida_bruta"
-    ),
-    F.col("b.uso_iptu").alias(
-        "uso_iptu_bruto"
-    ),
-    F.col("b.padrao_iptu").alias(
-        "padrao_iptu_bruto"
-    ),
-    F.col("b.acc_iptu").alias(
-        "acc_iptu_bruto"
-    ),
-    F.col("b.valor_extra_29").alias(
-        "acc_iptu_extra_bruto"
-    ),
-
-    # Valores tipados principais
-    F.col("s.cep").alias("cep_tipado"),
-    F.col(
         "s.valor_transacao_declarado"
     ).alias(
         "valor_transacao_tipado"
+    ),
+    F.col(
+        "b.data_transacao"
+    ).alias(
+        "data_transacao_bruta"
     ),
     F.col(
         "s.data_transacao"
@@ -395,14 +318,24 @@ df_excecoes = df_comparacao.select(
         "data_transacao_tipada"
     ),
     F.col(
+        "b.valor_venal_referencia"
+    ).alias(
+        "valor_venal_referencia_bruto"
+    ),
+    F.col(
         "s.valor_venal_referencia"
     ).alias(
         "valor_venal_referencia_tipado"
     ),
     F.col(
-        "s.base_calculo_adotada"
+        "b.proporcao_transmitida_percentual"
     ).alias(
-        "base_calculo_tipada"
+        "proporcao_transmitida_bruta"
+    ),
+    F.col(
+        "b.valor_financiado"
+    ).alias(
+        "valor_financiado_bruto"
     ),
     F.col(
         "s.valor_financiado"
@@ -410,26 +343,26 @@ df_excecoes = df_comparacao.select(
         "valor_financiado_tipado"
     ),
     F.col(
+        "b.area_terreno_m2"
+    ).alias(
+        "area_terreno_bruta"
+    ),
+    F.col(
         "s.area_terreno_m2"
     ).alias(
         "area_terreno_tipada"
     ),
-    F.col(
-        "s.area_construida_m2"
-    ).alias(
-        "area_construida_tipada"
-    ),
-    F.col("s.uso_iptu").alias(
-        "uso_iptu_tipado"
+    F.col("b.padrao_iptu").alias(
+        "padrao_iptu_bruto"
     ),
     F.col("s.padrao_iptu").alias(
         "padrao_iptu_tipado"
     ),
+    F.col("b.acc_iptu").alias(
+        "acc_iptu_bruto"
+    ),
     F.col("s.acc_iptu").alias(
         "acc_iptu_tipado"
-    ),
-    F.col("s.acc_iptu_extra").alias(
-        "acc_iptu_extra_tipado"
     ),
 )
 
@@ -444,8 +377,8 @@ print(
 
 if quantidade_excecoes != quantidade_falhas_silver:
     raise ValueError(
-        "A quantidade de exceções é diferente "
-        "da quantidade informada pela Silver."
+        "A quantidade de exceções não corresponde "
+        "à quantidade de falhas da Silver."
     )
 
 divergencias_contagem = (
@@ -460,14 +393,14 @@ divergencias_contagem = (
 if divergencias_contagem > 0:
     raise ValueError(
         "A identificação dos campos com falha "
-        "não corresponde à contagem da Silver."
+        "não corresponde à Silver."
     )
 
 print("Campos com falha validados.")
 
 # COMMAND ----------
 
-print("Resumo das exceções por classificação:")
+print("Resumo das exceções:")
 
 display(
     df_excecoes
@@ -500,23 +433,6 @@ display(
 
 # COMMAND ----------
 
-print("Registros com falha isolada:")
-
-display(
-    df_excecoes
-    .filter(
-        F.col("status_qualidade")
-        == "FALHA_TIPAGEM_ISOLADA"
-    )
-    .orderBy(
-        "arquivo_origem",
-        "aba_origem",
-        "numero_linha_origem",
-    )
-)
-
-# COMMAND ----------
-
 print("Registros com estrutura deslocada:")
 
 display(
@@ -531,11 +447,6 @@ display(
         "numero_linha_origem",
     )
 )
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## Gravação das exceções
 
 # COMMAND ----------
 
@@ -600,14 +511,7 @@ if (
     != total_silver
 ):
     raise ValueError(
-        "A validação da quantidade elegível "
-        "para a Gold falhou."
+        "A contagem de elegibilidade falhou."
     )
 
-print("Contagem de elegibilidade validada.")
-
-# COMMAND ----------
-
-print("Validação de qualidade da Silver concluída.")
-print(f"Tabela de exceções: {TABELA_EXCECOES}")
-print(f"View elegível para Gold: {VIEW_ELEGIVEIS_GOLD}")
+print("Validação de qualidade concluída.")
