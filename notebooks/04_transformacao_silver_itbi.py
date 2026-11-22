@@ -2,15 +2,11 @@
 # MAGIC %md
 # MAGIC # 04 — Transformação Silver do ITBI
 # MAGIC
-# MAGIC Este notebook:
-# MAGIC
-# MAGIC - lê a tabela Delta Bronze;
-# MAGIC - converte datas e valores com tolerância a dados inválidos;
-# MAGIC - padroniza SQL, CEP e textos;
-# MAGIC - classifica a coluna extra de ACC;
-# MAGIC - cria indicadores de qualidade;
-# MAGIC - grava a tabela Delta Silver;
-# MAGIC - mantém a rastreabilidade até a linha original do Excel.
+# MAGIC - Converte datas, valores e medidas com tolerância a erros.
+# MAGIC - Padroniza textos, SQL, CEP e número do imóvel.
+# MAGIC - Mantém o número do imóvel como identificador textual.
+# MAGIC - Cria indicadores de qualidade e rastreabilidade.
+# MAGIC - Grava a tabela Delta Silver.
 
 # COMMAND ----------
 
@@ -21,25 +17,24 @@ from pyspark.sql import functions as F
 
 TABELA_BRONZE = "workspace.bronze.itbi_transacoes_raw"
 TABELA_SILVER = "workspace.silver.itbi_transacoes_tratadas"
-VERSAO_REGRA_SILVER = "v1"
+VERSAO_REGRA_SILVER = "v2"
 
 DATA_HORA_TRANSFORMACAO_UTC = datetime.now(
     timezone.utc
 ).replace(tzinfo=None)
 
-print(f"Tabela de origem: {TABELA_BRONZE}")
-print(f"Tabela de destino: {TABELA_SILVER}")
-print(f"Versão das regras: {VERSAO_REGRA_SILVER}")
+print(f"Origem: {TABELA_BRONZE}")
+print(f"Destino: {TABELA_SILVER}")
+print(f"Versão: {VERSAO_REGRA_SILVER}")
 
 # COMMAND ----------
 
 spark.sql("CREATE SCHEMA IF NOT EXISTS workspace.silver")
 
 df_bronze = spark.table(TABELA_BRONZE)
-
 total_bronze = df_bronze.count()
 
-print(f"Registros disponíveis na Bronze: {total_bronze:,}")
+print(f"Registros na Bronze: {total_bronze:,}")
 
 if total_bronze == 0:
     raise ValueError("A tabela Bronze está vazia.")
@@ -76,6 +71,23 @@ def texto_padronizado(
     return texto
 
 
+def numero_imovel_padronizado(nome_coluna):
+    valor = F.trim(F.col(nome_coluna))
+
+    valor = F.regexp_replace(
+        valor,
+        r"\.0+$",
+        "",
+    )
+
+    return F.when(
+        valor.isNull() | (valor == ""),
+        F.lit(None),
+    ).otherwise(
+        F.upper(valor)
+    )
+
+
 def identificador_numerico(
     nome_coluna,
     tamanho=None,
@@ -105,11 +117,7 @@ def identificador_numerico(
             )
             .when(
                 F.length(resultado) < tamanho,
-                F.lpad(
-                    resultado,
-                    tamanho,
-                    "0",
-                ),
+                F.lpad(resultado, tamanho, "0"),
             )
             .otherwise(resultado)
         )
@@ -117,10 +125,7 @@ def identificador_numerico(
     return resultado
 
 
-def try_decimal(
-    nome_coluna,
-    tipo_decimal,
-):
+def try_decimal(nome_coluna, tipo_decimal):
     return F.expr(
         f"try_cast(`{nome_coluna}` as {tipo_decimal})"
     )
@@ -189,7 +194,7 @@ mapa_meses = F.create_map(
 df_trabalho = (
     df_bronze
 
-    # Identificação do imóvel
+    # Identificação e endereço
     .withColumn(
         "_numero_cadastro_sql",
         identificador_numerico(
@@ -203,6 +208,12 @@ df_trabalho = (
     )
     .withColumn(
         "_numero_imovel",
+        numero_imovel_padronizado(
+            "numero_imovel"
+        ),
+    )
+    .withColumn(
+        "_numero_imovel_numerico",
         try_long_de_decimal("numero_imovel"),
     )
     .withColumn(
@@ -258,7 +269,7 @@ df_trabalho = (
         ),
     )
 
-    # Valores e data da transação
+    # Valores e data
     .withColumn(
         "_valor_transacao_declarado",
         try_decimal(
@@ -339,7 +350,7 @@ df_trabalho = (
         ),
     )
 
-    # Registro do imóvel
+    # Registro
     .withColumn(
         "_cartorio_registro",
         texto_padronizado("cartorio_registro"),
@@ -390,9 +401,7 @@ df_trabalho = (
     )
     .withColumn(
         "_descricao_uso_iptu",
-        texto_padronizado(
-            "descricao_uso_iptu"
-        ),
+        texto_padronizado("descricao_uso_iptu"),
     )
     .withColumn(
         "_padrao_iptu",
@@ -414,8 +423,6 @@ df_trabalho = (
             "valor_extra_29"
         ),
     )
-
-    # Mês indicado pela aba do Excel
     .withColumn(
         "_mes_aba_numero",
         mapa_meses[F.col("mes_aba")],
@@ -455,10 +462,6 @@ df_trabalho = (
 # COMMAND ----------
 
 campos_tipados = [
-    (
-        "numero_imovel",
-        "_numero_imovel",
-    ),
     (
         "valor_transacao_declarado",
         "_valor_transacao_declarado",
@@ -542,14 +545,6 @@ df_trabalho = df_trabalho.withColumn(
 
 # COMMAND ----------
 
-# MAGIC %md
-# MAGIC ## Diagnóstico de datas inválidas
-# MAGIC
-# MAGIC Valores inválidos são convertidos para nulo na Silver,
-# MAGIC mas permanecem preservados na Bronze.
-
-# COMMAND ----------
-
 df_datas_invalidas = (
     df_trabalho
     .filter(
@@ -574,7 +569,6 @@ display(
         "aba_origem",
         "numero_linha_origem",
         "numero_cadastro_sql",
-        "nome_logradouro",
         "natureza_transacao",
         "valor_transacao_declarado",
         "data_transacao",
@@ -586,7 +580,6 @@ display(
         "aba_origem",
         "numero_linha_origem",
     )
-    .limit(100)
 )
 
 # COMMAND ----------
@@ -664,9 +657,10 @@ df_silver = df_trabalho.select(
     F.col("_numero_imovel").alias(
         "numero_imovel"
     ),
-    F.col("_complemento").alias(
-        "complemento"
+    F.col("_numero_imovel_numerico").alias(
+        "numero_imovel_numerico"
     ),
+    F.col("_complemento").alias("complemento"),
     F.col("_bairro").alias("bairro"),
     F.col("_referencia").alias("referencia"),
     F.col("_cep").alias("cep"),
@@ -731,17 +725,13 @@ df_silver = df_trabalho.select(
     F.col("_matricula_imovel").alias(
         "matricula_imovel"
     ),
-    F.col("_situacao_sql").alias(
-        "situacao_sql"
-    ),
+    F.col("_situacao_sql").alias("situacao_sql"),
 
     F.col("_area_terreno_m2").alias(
         "area_terreno_m2"
     ),
     F.col("_testada_m").alias("testada_m"),
-    F.col("_fracao_ideal").alias(
-        "fracao_ideal"
-    ),
+    F.col("_fracao_ideal").alias("fracao_ideal"),
     F.col("_area_construida_m2").alias(
         "area_construida_m2"
     ),
@@ -749,9 +739,7 @@ df_silver = df_trabalho.select(
     F.col("_descricao_uso_iptu").alias(
         "descricao_uso_iptu"
     ),
-    F.col("_padrao_iptu").alias(
-        "padrao_iptu"
-    ),
+    F.col("_padrao_iptu").alias("padrao_iptu"),
     F.col("_descricao_padrao_iptu").alias(
         "descricao_padrao_iptu"
     ),
@@ -789,9 +777,7 @@ df_silver = df_trabalho.select(
 
     (
         F.col("_cep").isNotNull()
-        & (
-            F.length(F.col("_cep")) == 8
-        )
+        & (F.length(F.col("_cep")) == 8)
     ).alias("flag_cep_8_digitos"),
 
     F.col("_data_transacao").isNotNull().alias(
@@ -824,9 +810,8 @@ df_silver = df_trabalho.select(
             "_valor_transacao_declarado"
         ).isNotNull()
         & (
-            F.col(
-                "_valor_transacao_declarado"
-            ) > F.lit(0)
+            F.col("_valor_transacao_declarado")
+            > F.lit(0)
         )
     ).alias(
         "flag_valor_transacao_positivo"
@@ -854,11 +839,6 @@ df_silver = df_trabalho.select(
 
 # COMMAND ----------
 
-# MAGIC %md
-# MAGIC ## Gravação da tabela Delta Silver
-
-# COMMAND ----------
-
 (
     df_silver.write
     .format("delta")
@@ -873,7 +853,6 @@ print(f"Tabela Silver gravada: {TABELA_SILVER}")
 # COMMAND ----------
 
 df_silver_delta = spark.table(TABELA_SILVER)
-
 total_silver = df_silver_delta.count()
 
 print(f"Total da Bronze: {total_bronze:,}")
@@ -881,13 +860,8 @@ print(f"Total da Silver: {total_silver:,}")
 
 if total_bronze != total_silver:
     raise ValueError(
-        "A quantidade de registros da Silver "
-        "é diferente da quantidade da Bronze."
+        "A quantidade da Silver é diferente da Bronze."
     )
-
-print("Contagem entre Bronze e Silver validada.")
-
-# COMMAND ----------
 
 total_ids = (
     df_silver_delta
@@ -896,16 +870,12 @@ total_ids = (
     .count()
 )
 
-print(f"Registros na Silver: {total_silver:,}")
-print(f"IDs distintos: {total_ids:,}")
-
 if total_ids != total_silver:
     raise ValueError(
-        "Foram encontrados IDs de "
-        "rastreabilidade duplicados."
+        "Foram encontrados IDs duplicados."
     )
 
-print("IDs de rastreabilidade validados.")
+print("Contagem e IDs validados.")
 
 # COMMAND ----------
 
@@ -918,21 +888,18 @@ display(
         F.count("*").alias(
             "quantidade_registros"
         ),
-
         F.sum(
             F.when(
                 ~F.col("flag_sql_11_digitos"),
                 1,
             ).otherwise(0)
         ).alias("sql_invalido"),
-
         F.sum(
             F.when(
                 ~F.col("flag_cep_8_digitos"),
                 1,
             ).otherwise(0)
         ).alias("cep_invalido"),
-
         F.sum(
             F.when(
                 ~F.col(
@@ -941,25 +908,6 @@ display(
                 1,
             ).otherwise(0)
         ).alias("data_invalida"),
-
-        F.sum(
-            F.when(
-                F.col(
-                    "flag_data_ano_diferente_arquivo"
-                ),
-                1,
-            ).otherwise(0)
-        ).alias("data_ano_diferente"),
-
-        F.sum(
-            F.when(
-                F.col(
-                    "flag_data_mes_diferente_aba"
-                ),
-                1,
-            ).otherwise(0)
-        ).alias("data_mes_diferente"),
-
         F.sum(
             F.when(
                 F.col(
@@ -970,7 +918,6 @@ display(
         ).alias(
             "registros_com_falha_tipagem"
         ),
-
         F.sum(
             "quantidade_falhas_tipagem"
         ).alias("total_falhas_tipagem"),
@@ -980,60 +927,13 @@ display(
 
 # COMMAND ----------
 
-print("Classificação da coluna extra ACC:")
-
-display(
-    df_silver_delta
-    .groupBy("status_acc_iptu")
-    .count()
-    .orderBy("status_acc_iptu")
-)
-
-# COMMAND ----------
-
-print("Registros com conflito no ACC:")
-
-display(
-    df_silver_delta
-    .filter(
-        F.col("flag_acc_iptu_conflito")
-    )
-    .select(
-        "arquivo_origem",
-        "aba_origem",
-        "numero_linha_origem",
-        "numero_cadastro_sql",
-        "acc_iptu",
-        "acc_iptu_extra",
-        "acc_iptu_referencia",
-        "status_acc_iptu",
-    )
-    .orderBy(
-        "arquivo_origem",
-        "aba_origem",
-        "numero_linha_origem",
-    )
-)
-
-# COMMAND ----------
-
-print("Distribuição das falhas de tipagem:")
+print("Distribuição das falhas:")
 
 display(
     df_silver_delta
     .groupBy("quantidade_falhas_tipagem")
     .count()
     .orderBy("quantidade_falhas_tipagem")
-)
-
-# COMMAND ----------
-
-print("Detalhes da tabela Silver:")
-
-display(
-    spark.sql(
-        f"DESCRIBE DETAIL {TABELA_SILVER}"
-    )
 )
 
 # COMMAND ----------
