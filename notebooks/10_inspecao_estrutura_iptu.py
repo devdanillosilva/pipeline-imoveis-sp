@@ -4,15 +4,12 @@
 # MAGIC %md
 # MAGIC # 10 — Inspeção da estrutura dos arquivos IPTU
 # MAGIC
-# MAGIC Este notebook identifica os arquivos de IPTU,
-# MAGIC abas, dimensões, colunas e amostras iniciais.
+# MAGIC Este notebook identifica os arquivos CSV do IPTU,
+# MAGIC seus delimitadores, dimensões, colunas e amostras iniciais.
 
 # COMMAND ----------
 
 import csv
-import os
-
-import openpyxl
 
 # COMMAND ----------
 
@@ -26,14 +23,16 @@ arquivos_iptu = [
     arquivo
     for arquivo in arquivos_volume
     if not arquivo.isDir()
+    and arquivo.name.lower().endswith(".csv")
 ]
 
 if not arquivos_iptu:
     raise FileNotFoundError(
-        "Nenhum arquivo foi encontrado no volume do IPTU."
+        "Nenhum arquivo CSV foi encontrado "
+        "no volume do IPTU."
     )
 
-print("Arquivos encontrados:")
+print("Arquivos CSV encontrados:")
 
 for arquivo in sorted(
     arquivos_iptu,
@@ -42,6 +41,39 @@ for arquivo in sorted(
     print(
         f"- {arquivo.name} | "
         f"{arquivo.size:,} bytes"
+    )
+
+# COMMAND ----------
+
+# Verificação dos anos esperados
+
+anos_esperados = list(range(2019, 2026))
+
+anos_encontrados = []
+
+for arquivo in arquivos_iptu:
+    nome = arquivo.name.upper()
+
+    for ano in anos_esperados:
+        if str(ano) in nome:
+            anos_encontrados.append(ano)
+
+anos_encontrados = sorted(set(anos_encontrados))
+anos_ausentes = sorted(
+    set(anos_esperados) - set(anos_encontrados)
+)
+
+print(f"Anos encontrados: {anos_encontrados}")
+
+if anos_ausentes:
+    print(
+        f"Atenção: arquivos ausentes para os anos: "
+        f"{anos_ausentes}"
+    )
+else:
+    print(
+        "Todos os anos de 2019 a 2025 "
+        "foram encontrados."
     )
 
 # COMMAND ----------
@@ -57,102 +89,6 @@ def caminho_arquivo(arquivo):
     return caminho_local(arquivo.path)
 
 
-arquivos_excel = [
-    arquivo
-    for arquivo in arquivos_iptu
-    if arquivo.name.lower().endswith(".xlsx")
-]
-
-arquivos_csv = [
-    arquivo
-    for arquivo in arquivos_iptu
-    if arquivo.name.lower().endswith(".csv")
-]
-
-arquivos_outros = [
-    arquivo
-    for arquivo in arquivos_iptu
-    if not arquivo.name.lower().endswith(
-        (".xlsx", ".csv")
-    )
-]
-
-print(f"Arquivos XLSX: {len(arquivos_excel)}")
-print(f"Arquivos CSV: {len(arquivos_csv)}")
-
-if arquivos_outros:
-    print("Arquivos não processados nesta etapa:")
-
-    for arquivo in arquivos_outros:
-        print(f"- {arquivo.name}")
-
-# COMMAND ----------
-
-inventario_excel = []
-
-for arquivo in sorted(
-    arquivos_excel,
-    key=lambda item: item.name
-):
-    caminho = caminho_arquivo(arquivo)
-
-    print("\n" + "=" * 80)
-    print(f"Arquivo: {arquivo.name}")
-    print("=" * 80)
-
-    workbook = openpyxl.load_workbook(
-        filename=caminho,
-        read_only=True,
-        data_only=True
-    )
-
-    print("Abas encontradas:")
-
-    for nome_aba in workbook.sheetnames:
-        worksheet = workbook[nome_aba]
-
-        try:
-            dimensao = worksheet.calculate_dimension(
-                force=True
-            )
-        except Exception:
-            dimensao = None
-
-        print(
-            f"- {nome_aba}: "
-            f"{worksheet.max_row:,} linhas e "
-            f"{worksheet.max_column:,} colunas "
-            f"({dimensao})"
-        )
-
-        print("Primeiras 5 linhas:")
-
-        for numero_linha, linha in enumerate(
-            worksheet.iter_rows(
-                values_only=True,
-                max_row=5
-            ),
-            start=1
-        ):
-            valores = tuple(linha)
-
-            print(
-                f"Linha {numero_linha}: "
-                f"{valores}"
-            )
-
-        inventario_excel.append({
-            "arquivo": arquivo.name,
-            "aba": nome_aba,
-            "linhas": worksheet.max_row,
-            "colunas": worksheet.max_column,
-            "dimensao": dimensao,
-        })
-
-    workbook.close()
-
-# COMMAND ----------
-
 def detectar_delimitador(caminho):
     with open(
         caminho,
@@ -162,10 +98,12 @@ def detectar_delimitador(caminho):
     ) as arquivo:
         amostra = arquivo.read(10000)
 
+    candidatos = [";", ",", "|", "\t"]
+
     try:
         resultado = csv.Sniffer().sniff(
             amostra,
-            delimiters=";,|\t,"
+            delimiters="".join(candidatos)
         )
 
         return resultado.delimiter
@@ -174,16 +112,18 @@ def detectar_delimitador(caminho):
         return ";"
 
 
+# COMMAND ----------
+
 inventario_csv = []
 
 for arquivo in sorted(
-    arquivos_csv,
+    arquivos_iptu,
     key=lambda item: item.name
 ):
     caminho = caminho_arquivo(arquivo)
 
     print("\n" + "=" * 80)
-    print(f"Arquivo CSV: {arquivo.name}")
+    print(f"Arquivo: {arquivo.name}")
     print("=" * 80)
 
     delimitador = detectar_delimitador(caminho)
@@ -193,40 +133,115 @@ for arquivo in sorted(
         f"{repr(delimitador)}"
     )
 
-    df_csv = (
-        spark.read
-        .option("header", "true")
-        .option("inferSchema", "false")
-        .option("sep", delimitador)
-        .option("encoding", "UTF-8")
-        .csv(caminho)
+    try:
+        df_csv = (
+            spark.read
+            .option("header", "true")
+            .option("inferSchema", "false")
+            .option("sep", delimitador)
+            .option("encoding", "UTF-8")
+            .option("quote", '"')
+            .option("escape", '"')
+            .csv(caminho)
+        )
+
+        quantidade_linhas = df_csv.count()
+        quantidade_colunas = len(df_csv.columns)
+
+        print(
+            f"Quantidade de linhas: "
+            f"{quantidade_linhas:,}"
+        )
+
+        print(
+            f"Quantidade de colunas: "
+            f"{quantidade_colunas}"
+        )
+
+        print("Colunas encontradas:")
+
+        for numero, coluna in enumerate(
+            df_csv.columns,
+            start=1
+        ):
+            print(f"{numero}. {coluna}")
+
+        print("Amostra das primeiras 5 linhas:")
+
+        display(df_csv.limit(5))
+
+        inventario_csv.append({
+            "arquivo": arquivo.name,
+            "delimitador": delimitador,
+            "linhas": quantidade_linhas,
+            "colunas": quantidade_colunas,
+            "nomes_colunas": str(df_csv.columns),
+        })
+
+    except Exception as erro:
+        print(
+            f"Erro ao ler o arquivo "
+            f"{arquivo.name}: {erro}"
+        )
+
+# COMMAND ----------
+
+# Inventário consolidado
+
+if inventario_csv:
+    df_inventario = spark.createDataFrame(
+        inventario_csv
     )
 
-    quantidade_linhas = df_csv.count()
-    quantidade_colunas = len(df_csv.columns)
+    print("Inventário consolidado dos arquivos:")
 
-    print(
-        f"Linhas: {quantidade_linhas:,}"
+    display(
+        df_inventario.orderBy("arquivo")
     )
 
-    print(
-        f"Colunas: {quantidade_colunas}"
-    )
+# COMMAND ----------
 
-    print("Colunas encontradas:")
+# Verificação preliminar de colunas relacionadas ao modelo
 
-    for coluna in df_csv.columns:
-        print(f"- {coluna}")
+palavras_chave = [
+    "sql",
+    "setor",
+    "quadra",
+    "lote",
+    "logradouro",
+    "endereco",
+    "endereço",
+    "bairro",
+    "area",
+    "área",
+    "constru",
+    "valor",
+    "uso",
+    "padrao",
+    "padrão"
+]
 
-    display(df_csv.limit(5))
+print(
+    "Colunas potencialmente úteis "
+    "para a integração com o ITBI:"
+)
 
-    inventario_csv.append({
-        "arquivo": arquivo.name,
-        "delimitador": delimitador,
-        "linhas": quantidade_linhas,
-        "colunas": quantidade_colunas,
-        "nomes_colunas": str(df_csv.columns),
-    })
+colunas_identificadas = set()
+
+for item in inventario_csv:
+    nomes = item["nomes_colunas"]
+
+    for coluna in nomes.split("'"):
+        coluna_normalizada = coluna.lower()
+
+        if any(
+            palavra in coluna_normalizada
+            for palavra in palavras_chave
+        ):
+            colunas_identificadas.add(coluna)
+
+for coluna in sorted(colunas_identificadas):
+    print(f"- {coluna}")
 
 # COMMAND ----------
 
@@ -235,27 +250,32 @@ print("Resumo da inspeção do IPTU")
 print("=" * 80)
 
 print(
-    f"Arquivos encontrados: "
+    f"Arquivos CSV encontrados: "
     f"{len(arquivos_iptu)}"
 )
 
 print(
-    f"Arquivos XLSX analisados: "
-    f"{len(arquivos_excel)}"
+    f"Arquivos processados com sucesso: "
+    f"{len(inventario_csv)}"
 )
 
 print(
-    f"Arquivos CSV analisados: "
-    f"{len(arquivos_csv)}"
+    f"Anos encontrados: "
+    f"{anos_encontrados}"
+)
+
+if anos_ausentes:
+    print(
+        f"Anos ausentes: "
+        f"{anos_ausentes}"
+    )
+
+print(
+    "Inspeção da estrutura do IPTU "
+    "concluída."
 )
 
 print(
-    f"Abas XLSX analisadas: "
-    f"{len(inventario_excel)}"
-)
-
-print("Inspeção da estrutura do IPTU concluída.")
-print(
-    "Use os resultados para definir o schema canônico "
-    "da camada Bronze do IPTU."
+    "Use os resultados para definir o "
+    "schema canônico da camada Bronze."
 )
