@@ -3,13 +3,9 @@
 # COMMAND ----------
 # MAGIC %md
 # MAGIC # 10 — Coleta PTU/IPTU via API do GeoSampa
-# MAGIC
-# MAGIC Coleta cadastral pública da camada geoportal:lote_cidadao.
-# MAGIC Os dados serão armazenados na camada Bronze.
 
 # COMMAND ----------
 
-import json
 import time
 from datetime import datetime, timezone
 
@@ -24,10 +20,12 @@ WFS_URL = (
 )
 
 CAMADA_WFS = "geoportal:lote_cidadao"
+
 TABELA_BRONZE = "workspace.bronze.ptu_lotes_raw"
 VOLUME_BRONZE = "/Volumes/workspace/bronze/ptu_files"
 
-TAMANHO_PAGINA = 5000
+# Reduzido para evitar timeout da API
+TAMANHO_PAGINA = 1000
 
 COLUNAS_API = [
     "cd_identificador",
@@ -49,11 +47,84 @@ COLUNAS_API = [
 
 print(f"Endpoint: {WFS_URL}")
 print(f"Camada: {CAMADA_WFS}")
-print(f"Tabela de destino: {TABELA_BRONZE}")
+print(f"Tabela destino: {TABELA_BRONZE}")
 
 # COMMAND ----------
 
-# Teste inicial da API
+# Função de consulta com timeout maior e tentativas automáticas
+
+def consultar_pagina(
+    start_index: int,
+    count: int = TAMANHO_PAGINA
+):
+    parametros = {
+        "service": "WFS",
+        "version": "2.0.0",
+        "request": "GetFeature",
+        "typeNames": CAMADA_WFS,
+        "outputFormat": "application/json",
+        "startIndex": start_index,
+        "count": count,
+        "propertyName": ",".join(COLUNAS_API),
+    }
+
+    ultima_excecao = None
+
+    for tentativa in range(1, 6):
+        try:
+            print(
+                f"Consultando startIndex={start_index} "
+                f"(tentativa {tentativa}/5)..."
+            )
+
+            resposta = requests.get(
+                WFS_URL,
+                params=parametros,
+                timeout=(30, 300),
+            )
+
+            resposta.raise_for_status()
+
+            dados = resposta.json()
+
+            print(
+                f"Resposta recebida: "
+                f"{dados.get('numberReturned', 0)} registros"
+            )
+
+            return dados
+
+        except requests.exceptions.ReadTimeout as erro:
+            ultima_excecao = erro
+
+            print(
+                "A API demorou para responder. "
+                "Nova tentativa em alguns segundos."
+            )
+
+            time.sleep(15 * tentativa)
+
+        except requests.exceptions.RequestException as erro:
+            ultima_excecao = erro
+
+            print(f"Erro de conexão com a API: {erro}")
+            time.sleep(15 * tentativa)
+
+        except Exception as erro:
+            ultima_excecao = erro
+
+            print(f"Erro inesperado: {erro}")
+            time.sleep(15 * tentativa)
+
+    raise RuntimeError(
+        f"Não foi possível consultar startIndex={start_index} "
+        "após cinco tentativas."
+    ) from ultima_excecao
+
+# COMMAND ----------
+
+# Teste leve da API usando somente duas colunas
+
 parametros_teste = {
     "service": "WFS",
     "version": "2.0.0",
@@ -61,32 +132,38 @@ parametros_teste = {
     "typeNames": CAMADA_WFS,
     "outputFormat": "application/json",
     "count": 1,
-    "propertyName": ",".join(COLUNAS_API),
+    "propertyName": (
+        "cd_identificador,"
+        "nm_logradouro_completo"
+    ),
 }
 
-resposta = requests.get(
+resposta_teste = requests.get(
     WFS_URL,
     params=parametros_teste,
-    timeout=120,
+    timeout=(30, 300),
 )
 
-resposta.raise_for_status()
+resposta_teste.raise_for_status()
 
-amostra = resposta.json()
+dados_teste = resposta_teste.json()
 
 print("API respondeu com sucesso.")
-print(f"Total informado pela API: {amostra.get('numberMatched')}")
-print(f"Registros retornados no teste: {amostra.get('numberReturned')}")
+print(f"Total informado pela API: {dados_teste.get('numberMatched')}")
+print(f"Registros do teste: {dados_teste.get('numberReturned')}")
 
-if not amostra.get("features"):
-    raise ValueError("A API não retornou nenhuma feição.")
+if not dados_teste.get("features"):
+    raise ValueError(
+        "A API respondeu, mas não retornou nenhuma feição."
+    )
 
-print("Propriedades da primeira feição:")
-print(amostra["features"][0]["properties"])
+print("Amostra recebida:")
+print(dados_teste["features"][0]["properties"])
 
 # COMMAND ----------
 
-# Schema bruto: os campos são mantidos como texto na Bronze.
+# Schema bruto da Bronze.
+# Os campos ficam como texto para preservar a origem.
 # A tipagem será feita posteriormente na Silver.
 
 schema_bronze = T.StructType([
@@ -103,47 +180,12 @@ dbutils.fs.mkdirs(VOLUME_BRONZE)
 
 # COMMAND ----------
 
-def consultar_pagina(start_index: int, count: int = TAMANHO_PAGINA):
-    parametros = {
-        "service": "WFS",
-        "version": "2.0.0",
-        "request": "GetFeature",
-        "typeNames": CAMADA_WFS,
-        "outputFormat": "application/json",
-        "startIndex": start_index,
-        "count": count,
-        "propertyName": ",".join(COLUNAS_API),
-    }
+# Primeira consulta completa
 
-    ultima_excecao = None
-
-    for tentativa in range(1, 4):
-        try:
-            resposta = requests.get(
-                WFS_URL,
-                params=parametros,
-                timeout=180,
-            )
-
-            resposta.raise_for_status()
-            return resposta.json()
-
-        except Exception as erro:
-            ultima_excecao = erro
-            print(
-                f"Falha na tentativa {tentativa} "
-                f"para startIndex={start_index}: {erro}"
-            )
-            time.sleep(5 * tentativa)
-
-    raise RuntimeError(
-        f"Não foi possível consultar startIndex={start_index}"
-    ) from ultima_excecao
-
-# COMMAND ----------
-
-# Primeira página completa
-primeira_pagina = consultar_pagina(0)
+primeira_pagina = consultar_pagina(
+    start_index=0,
+    count=TAMANHO_PAGINA
+)
 
 total_api = (
     primeira_pagina.get("numberMatched")
@@ -151,11 +193,13 @@ total_api = (
 )
 
 if not total_api:
-    raise ValueError("A API não informou o total de registros.")
+    raise ValueError(
+        "A API não informou a quantidade total de registros."
+    )
 
-print(f"Total esperado segundo a API: {total_api:,}")
+print(f"Total esperado pela API: {int(total_api):,}")
 
-# A tabela será recriada nesta execução.
+# A tabela será recriada somente depois do teste da API
 spark.sql(f"DROP TABLE IF EXISTS {TABELA_BRONZE}")
 
 # COMMAND ----------
@@ -163,37 +207,48 @@ spark.sql(f"DROP TABLE IF EXISTS {TABELA_BRONZE}")
 total_processado = 0
 pagina = 0
 start_index = 0
-data_coleta = datetime.now(timezone.utc).isoformat()
+
+data_coleta = datetime.now(
+    timezone.utc
+).isoformat()
 
 while start_index < total_api:
 
     if start_index == 0:
-        pagina_json = primeira_pagina
+        dados_pagina = primeira_pagina
     else:
-        pagina_json = consultar_pagina(start_index)
+        dados_pagina = consultar_pagina(
+            start_index=start_index,
+            count=TAMANHO_PAGINA
+        )
 
-    features = pagina_json.get("features", [])
+    features = dados_pagina.get("features", [])
 
     if not features:
         print(
-            f"Nenhum registro retornado em startIndex={start_index}. "
-            "Encerrando coleta."
+            f"Nenhum registro retornado em "
+            f"startIndex={start_index}."
         )
         break
 
     registros = []
 
     for feature in features:
-        propriedades = feature.get("properties", {}) or {}
+        propriedades = feature.get(
+            "properties",
+            {}
+        ) or {}
 
-        registro = {
-            coluna: (
+        registro = {}
+
+        for coluna in COLUNAS_API:
+            valor = propriedades.get(coluna)
+
+            registro[coluna] = (
                 None
-                if propriedades.get(coluna) is None
-                else str(propriedades.get(coluna))
+                if valor is None
+                else str(valor)
             )
-            for coluna in COLUNAS_API
-        }
 
         registro["fonte_api"] = "GeoSampa"
         registro["camada_api"] = CAMADA_WFS
@@ -204,10 +259,14 @@ while start_index < total_api:
 
     df_pagina = spark.createDataFrame(
         registros,
-        schema=schema_bronze,
+        schema=schema_bronze
     )
 
-    modo_escrita = "overwrite" if total_processado == 0 else "append"
+    modo_escrita = (
+        "overwrite"
+        if total_processado == 0
+        else "append"
+    )
 
     (
         df_pagina.write
@@ -218,13 +277,17 @@ while start_index < total_api:
     )
 
     quantidade_pagina = len(registros)
+
     total_processado += quantidade_pagina
     pagina += 1
     start_index += quantidade_pagina
 
     print(
-        f"Página {pagina}: {quantidade_pagina:,} registros | "
-        f"Total processado: {total_processado:,} / {total_api:,}"
+        f"Página {pagina}: "
+        f"{quantidade_pagina:,} registros | "
+        f"Total processado: "
+        f"{total_processado:,} / "
+        f"{int(total_api):,}"
     )
 
     if quantidade_pagina < TAMANHO_PAGINA:
@@ -233,10 +296,19 @@ while start_index < total_api:
 
 # COMMAND ----------
 
-total_tabela = spark.table(TABELA_BRONZE).count()
+total_tabela = spark.table(
+    TABELA_BRONZE
+).count()
 
-print(f"Total processado pelo Python: {total_processado:,}")
-print(f"Total gravado na Bronze: {total_tabela:,}")
+print(
+    f"Total processado pelo Python: "
+    f"{total_processado:,}"
+)
+
+print(
+    f"Total gravado na Bronze: "
+    f"{total_tabela:,}"
+)
 
 if total_tabela != total_processado:
     raise ValueError(
