@@ -4,9 +4,8 @@
 # MAGIC %md
 # MAGIC # 13 — Transformação Silver do IPTU
 # MAGIC
-# MAGIC Converte os campos brutos da Bronze,
-# MAGIC trata nulos, padroniza textos, datas e números
-# MAGIC e cria a tabela Silver do IPTU.
+# MAGIC Tratamento dos dados brutos do IPTU,
+# MAGIC conversão de datas e números e criação da Silver.
 
 # COMMAND ----------
 
@@ -36,6 +35,9 @@ print(
     f"{total_bronze:,}"
 )
 
+print("Schema da Bronze:")
+df_bronze.printSchema()
+
 # COMMAND ----------
 
 def limpar_texto(coluna):
@@ -55,13 +57,11 @@ def limpar_texto(coluna):
 
 
 def converter_decimal(coluna):
-    valor = limpar_texto(coluna)
-
     return F.expr(
         f"""
         try_cast(
             regexp_replace(
-                `{coluna}`,
+                trim(`{coluna}`),
                 ',',
                 '.'
             ) AS DECIMAL(18,4)
@@ -71,23 +71,16 @@ def converter_decimal(coluna):
 
 
 def converter_inteiro(coluna):
-    valor = limpar_texto(coluna)
-
-    return F.expr(
-        f"""
-        try_cast(
-            regexp_replace(
-                `{coluna}`,
-                ',',
-                '.'
-            ) AS INT
-        )
-        """
-    )
+    # Primeiro converte para decimal.
+    # Isso permite tratar valores como 1,0000.
+    # Depois aplica floor para obter o inteiro.
+    return F.floor(
+        converter_decimal(coluna)
+    ).cast("INT")
 
 # COMMAND ----------
 
-# Limpeza inicial dos campos textuais
+# Limpeza dos campos textuais
 
 colunas_textuais = [
     "numero_do_contribuinte",
@@ -119,17 +112,21 @@ for coluna in colunas_textuais:
 
 # COMMAND ----------
 
-# Conversão de datas
+# Tratamento da data de cadastramento
 
 df_limpo = df_limpo.withColumn(
     "data_do_cadastramento",
     F.coalesce(
         F.to_date(
-            F.col("data_do_cadastramento"),
+            F.trim(
+                F.col("data_do_cadastramento")
+            ),
             "dd/MM/yy"
         ),
         F.to_date(
-            F.col("data_do_cadastramento"),
+            F.trim(
+                F.col("data_do_cadastramento")
+            ),
             "dd/MM/yyyy"
         )
     )
@@ -137,12 +134,12 @@ df_limpo = df_limpo.withColumn(
 
 # COMMAND ----------
 
-# Conversão dos campos inteiros
+# Campos inteiros
 
 colunas_inteiras = [
     "ano_do_exercicio",
     "numero_da_nl",
-    "quantidade_de_esquinas_fretes",
+    "quantidade_de_esquinas_frentes",
     "ano_da_construcao_corrigido",
     "quantidade_de_pavimentos",
     "ano_de_inicio_da_vida_do_contribuinte",
@@ -159,7 +156,7 @@ for coluna in colunas_inteiras:
 
 # COMMAND ----------
 
-# Conversão dos campos decimais
+# Campos decimais
 
 colunas_decimais = [
     "fracao_ideal",
@@ -181,11 +178,11 @@ for coluna in colunas_decimais:
 
 # COMMAND ----------
 
-# Padronização do ano de origem
+# Garantia do tipo correto do ano de origem
 
 df_limpo = df_limpo.withColumn(
     "ano_arquivo",
-    F.col("ano_arquivo").cast("int")
+    F.col("ano_arquivo").cast("INT")
 )
 
 # COMMAND ----------
@@ -196,9 +193,9 @@ df_limpo = (
     df_limpo
     .withColumn(
         "sql_valido",
-        F.col("numero_do_contribuinte").rlike(
-            r"^\d{10}-\d$"
-        )
+        F.col(
+            "numero_do_contribuinte"
+        ).rlike(r"^\d{10}-\d$")
     )
     .withColumn(
         "bairro_preenchido",
@@ -256,9 +253,9 @@ df_limpo = (
 
 # COMMAND ----------
 
-# Seleção e organização final da Silver
+# Seleção da estrutura final da Silver
 
-colunas_principais = [
+colunas_silver = [
     "numero_do_contribuinte",
     "ano_do_exercicio",
     "numero_da_nl",
@@ -271,7 +268,7 @@ colunas_principais = [
     "bairro_do_imovel",
     "referencia_do_imovel",
     "cep_do_imovel",
-    "quantidade_de_esquinas_fretes",
+    "quantidade_de_esquinas_frentes",
     "fracao_ideal",
     "area_do_terreno",
     "area_construida",
@@ -302,7 +299,7 @@ colunas_principais = [
 
 colunas_existentes = [
     coluna
-    for coluna in colunas_principais
+    for coluna in colunas_silver
     if coluna in df_limpo.columns
 ]
 
@@ -330,7 +327,7 @@ print(
 
 # COMMAND ----------
 
-# Reconciliação Bronze x Silver
+# Validação Bronze x Silver
 
 total_silver = spark.table(
     TABELA_SILVER
@@ -361,43 +358,65 @@ print(
 
 # Indicadores de qualidade
 
-df_qualidade = spark.table(
-    TABELA_SILVER
-).agg(
-    F.count("*").alias("total_registros"),
-    F.sum(
-        F.when(
-            ~F.col("sql_valido"),
-            1
-        ).otherwise(0)
-    ).alias("sql_invalido"),
-    F.sum(
-        F.when(
-            ~F.col("bairro_preenchido"),
-            1
-        ).otherwise(0)
-    ).alias("bairro_ausente"),
-    F.sum(
-        F.when(
-            ~F.col("logradouro_preenchido"),
-            1
-        ).otherwise(0)
-    ).alias("logradouro_ausente"),
-    F.sum(
-        F.when(
-            ~F.col("area_construida_valida"),
-            1
-        ).otherwise(0)
-    ).alias("area_construida_invalida"),
-    F.sum(
-        F.when(
-            ~F.col("valor_m2_construcao_valido"),
-            1
-        ).otherwise(0)
-    ).alias("valor_m2_invalido"),
+df_qualidade = (
+    spark.table(TABELA_SILVER)
+    .agg(
+        F.count("*").alias(
+            "total_registros"
+        ),
+        F.sum(
+            F.when(
+                ~F.col("sql_valido"),
+                1
+            ).otherwise(0)
+        ).alias("sql_invalido"),
+        F.sum(
+            F.when(
+                ~F.col("bairro_preenchido"),
+                1
+            ).otherwise(0)
+        ).alias("bairro_ausente"),
+        F.sum(
+            F.when(
+                ~F.col("logradouro_preenchido"),
+                1
+            ).otherwise(0)
+        ).alias("logradouro_ausente"),
+        F.sum(
+            F.when(
+                ~F.col("area_construida_valida"),
+                1
+            ).otherwise(0)
+        ).alias(
+            "area_construida_invalida"
+        ),
+        F.sum(
+            F.when(
+                ~F.col(
+                    "valor_m2_construcao_valido"
+                ),
+                1
+            ).otherwise(0)
+        ).alias(
+            "valor_m2_invalido"
+        ),
+    )
 )
 
 display(df_qualidade)
+
+# COMMAND ----------
+
+# Distribuição por ano
+
+df_por_ano = (
+    spark.table(TABELA_SILVER)
+    .groupBy("ano_arquivo")
+    .count()
+    .orderBy("ano_arquivo")
+)
+
+display(df_por_ano)
 
 # COMMAND ----------
 
