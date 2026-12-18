@@ -3,23 +3,13 @@
 # COMMAND ----------
 # MAGIC %md
 # MAGIC # 13 — Transformação Silver do IPTU
-# MAGIC
-# MAGIC Tratamento dos dados brutos do IPTU,
-# MAGIC conversão segura de datas e números e criação da Silver.
 
 # COMMAND ----------
 
 from pyspark.sql import functions as F
 
-# COMMAND ----------
-
-TABELA_BRONZE = (
-    "workspace.bronze.iptu_cadastro_raw"
-)
-
-TABELA_SILVER = (
-    "workspace.silver.iptu_cadastro_tratado"
-)
+TABELA_BRONZE = "workspace.bronze.iptu_cadastro_raw"
+TABELA_SILVER = "workspace.silver.iptu_cadastro_tratado"
 
 print(f"Origem: {TABELA_BRONZE}")
 print(f"Destino: {TABELA_SILVER}")
@@ -30,11 +20,7 @@ df_bronze = spark.table(TABELA_BRONZE)
 
 total_bronze = df_bronze.count()
 
-print(
-    f"Total de registros na Bronze: "
-    f"{total_bronze:,}"
-)
-
+print(f"Total da Bronze: {total_bronze:,}")
 df_bronze.printSchema()
 
 # COMMAND ----------
@@ -42,17 +28,14 @@ df_bronze.printSchema()
 def limpar_texto(coluna):
     valor = F.trim(F.col(coluna))
 
-    return (
-        F.when(
-            valor.isNull()
-            | (F.lower(valor) == "")
-            | (F.lower(valor) == "null")
-            | (F.lower(valor) == "none")
-            | (F.lower(valor) == "nan"),
-            F.lit(None)
-        )
-        .otherwise(valor)
-    )
+    return F.when(
+        valor.isNull()
+        | (F.lower(valor) == "")
+        | (F.lower(valor) == "null")
+        | (F.lower(valor) == "none")
+        | (F.lower(valor) == "nan"),
+        F.lit(None)
+    ).otherwise(valor)
 
 
 def converter_numerico(coluna):
@@ -69,8 +52,6 @@ def converter_numerico(coluna):
     )
 
 # COMMAND ----------
-
-# Tratamento dos campos textuais
 
 colunas_textuais = [
     "numero_do_contribuinte",
@@ -91,20 +72,20 @@ colunas_textuais = [
     "data_ingestao_utc",
 ]
 
-df_limpo = df_bronze
+df_silver = df_bronze
 
 for coluna in colunas_textuais:
-    if coluna in df_limpo.columns:
-        df_limpo = df_limpo.withColumn(
+    if coluna in df_silver.columns:
+        df_silver = df_silver.withColumn(
             coluna,
             limpar_texto(coluna)
         )
 
 # COMMAND ----------
 
-# Tratamento da data de cadastramento
+# Conversão segura da data
 
-df_limpo = df_limpo.withColumn(
+df_silver = df_silver.withColumn(
     "data_do_cadastramento",
     F.to_date(
         F.expr(
@@ -120,8 +101,8 @@ df_limpo = df_limpo.withColumn(
 
 # COMMAND ----------
 
-# Todos os campos numéricos são convertidos
-# para DECIMAL para evitar erros de BIGINT.
+# Todos os campos numéricos permanecem como DECIMAL.
+# Nenhum campo é convertido diretamente para BIGINT.
 
 colunas_numericas = [
     "ano_do_exercicio",
@@ -143,34 +124,21 @@ colunas_numericas = [
 ]
 
 for coluna in colunas_numericas:
-    if coluna in df_limpo.columns:
-        df_limpo = df_limpo.withColumn(
+    if coluna in df_silver.columns:
+        df_silver = df_silver.withColumn(
             coluna,
             converter_numerico(coluna)
         )
 
-# COMMAND ----------
-
-# Ano de origem do arquivo
-
-df_limpo = df_limpo.withColumn(
-    "ano_arquivo",
-    F.expr(
-        """
-        try_cast(
-            trim(cast(ano_arquivo AS STRING))
-            AS INT
-        )
-        """
-    )
-)
+# ano_arquivo já é inteiro na Bronze.
+# Não fazemos novo cast para evitar conflito de schema.
 
 # COMMAND ----------
 
 # Indicadores de qualidade
 
-df_limpo = (
-    df_limpo
+df_silver = (
+    df_silver
     .withColumn(
         "sql_valido",
         F.col(
@@ -233,8 +201,6 @@ df_limpo = (
 
 # COMMAND ----------
 
-# Estrutura final da Silver
-
 colunas_silver = [
     "numero_do_contribuinte",
     "ano_do_exercicio",
@@ -280,25 +246,18 @@ colunas_silver = [
 colunas_existentes = [
     coluna
     for coluna in colunas_silver
-    if coluna in df_limpo.columns
+    if coluna in df_silver.columns
 ]
 
-df_silver = df_limpo.select(
+df_silver = df_silver.select(
     *colunas_existentes
 )
 
 # COMMAND ----------
 
-# Remove a tabela anterior para evitar conflito
-# com um schema antigo.
-
 spark.sql(
     f"DROP TABLE IF EXISTS {TABELA_SILVER}"
 )
-
-# COMMAND ----------
-
-# Criação da tabela Silver
 
 (
     df_silver.write
@@ -309,33 +268,21 @@ spark.sql(
     .saveAsTable(TABELA_SILVER)
 )
 
-print(
-    f"Tabela Silver criada: "
-    f"{TABELA_SILVER}"
-)
+print(f"Tabela criada: {TABELA_SILVER}")
 
 # COMMAND ----------
-
-# Reconciliação Bronze x Silver
 
 total_silver = spark.table(
     TABELA_SILVER
 ).count()
 
-print(
-    f"Total da Bronze: "
-    f"{total_bronze:,}"
-)
-
-print(
-    f"Total da Silver: "
-    f"{total_silver:,}"
-)
+print(f"Total da Bronze: {total_bronze:,}")
+print(f"Total da Silver: {total_silver:,}")
 
 if total_bronze != total_silver:
     raise ValueError(
-        "A quantidade de registros da Silver "
-        "não coincide com a Bronze."
+        "A contagem da Silver não coincide "
+        "com a Bronze."
     )
 
 print(
@@ -345,14 +292,10 @@ print(
 
 # COMMAND ----------
 
-# Indicadores de qualidade
-
 df_qualidade = (
     spark.table(TABELA_SILVER)
     .agg(
-        F.count("*").alias(
-            "total_registros"
-        ),
+        F.count("*").alias("total_registros"),
         F.sum(
             F.when(
                 ~F.col("sql_valido"),
@@ -376,19 +319,13 @@ df_qualidade = (
                 ~F.col("area_construida_valida"),
                 1
             ).otherwise(0)
-        ).alias(
-            "area_construida_invalida"
-        ),
+        ).alias("area_construida_invalida"),
         F.sum(
             F.when(
-                ~F.col(
-                    "valor_m2_construcao_valido"
-                ),
+                ~F.col("valor_m2_construcao_valido"),
                 1
             ).otherwise(0)
-        ).alias(
-            "valor_m2_invalido"
-        ),
+        ).alias("valor_m2_invalido"),
     )
 )
 
@@ -396,32 +333,20 @@ display(df_qualidade)
 
 # COMMAND ----------
 
-# Distribuição dos registros por ano
-
-df_por_ano = (
+display(
     spark.table(TABELA_SILVER)
     .groupBy("ano_arquivo")
     .count()
     .orderBy("ano_arquivo")
 )
 
-display(df_por_ano)
-
 # COMMAND ----------
-
-# Amostra final
 
 display(
     spark.table(TABELA_SILVER).limit(10)
 )
 
-# COMMAND ----------
-
 print(
     "Transformação Silver do IPTU "
     "concluída com sucesso."
-)
-
-print(
-    f"Tabela criada: {TABELA_SILVER}"
 )
