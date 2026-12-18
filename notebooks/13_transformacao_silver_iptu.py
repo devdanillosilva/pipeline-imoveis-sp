@@ -18,6 +18,16 @@ print(f"Destino: {TABELA_SILVER}")
 
 df_bronze = spark.table(TABELA_BRONZE)
 
+# A Bronze possui nomes de colunas em maiúsculas.
+# Padronizamos tudo para minúsculas antes das transformações.
+
+df_bronze = df_bronze.toDF(
+    *[
+        coluna.lower()
+        for coluna in df_bronze.columns
+    ]
+)
+
 total_bronze = df_bronze.count()
 
 print(f"Total da Bronze: {total_bronze:,}")
@@ -101,8 +111,7 @@ df_silver = df_silver.withColumn(
 
 # COMMAND ----------
 
-# Todos os campos numéricos permanecem como DECIMAL.
-# Nenhum campo é convertido diretamente para BIGINT.
+# Conversão segura dos campos numéricos
 
 colunas_numericas = [
     "ano_do_exercicio",
@@ -130,8 +139,8 @@ for coluna in colunas_numericas:
             converter_numerico(coluna)
         )
 
-# ano_arquivo já é inteiro na Bronze.
-# Não fazemos novo cast para evitar conflito de schema.
+# ano_arquivo já está tipado na Bronze.
+# Não fazemos cast adicional.
 
 # COMMAND ----------
 
@@ -281,7 +290,7 @@ print(f"Total da Silver: {total_silver:,}")
 
 if total_bronze != total_silver:
     raise ValueError(
-        "A contagem da Silver não coincide "
+        "A quantidade da Silver não coincide "
         "com a Bronze."
     )
 
