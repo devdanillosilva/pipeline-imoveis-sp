@@ -5,7 +5,7 @@
 # MAGIC # 13 — Transformação Silver do IPTU
 # MAGIC
 # MAGIC Tratamento dos dados brutos do IPTU,
-# MAGIC conversão de datas e números e criação da Silver.
+# MAGIC conversão segura de datas e números e criação da Silver.
 
 # COMMAND ----------
 
@@ -35,7 +35,6 @@ print(
     f"{total_bronze:,}"
 )
 
-print("Schema da Bronze:")
 df_bronze.printSchema()
 
 # COMMAND ----------
@@ -56,7 +55,7 @@ def limpar_texto(coluna):
     )
 
 
-def converter_decimal(coluna):
+def converter_numerico(coluna):
     return F.expr(
         f"""
         try_cast(
@@ -69,18 +68,9 @@ def converter_decimal(coluna):
         """
     )
 
-
-def converter_inteiro(coluna):
-    # Primeiro converte para decimal.
-    # Isso permite tratar valores como 1,0000.
-    # Depois aplica floor para obter o inteiro.
-    return F.floor(
-        converter_decimal(coluna)
-    ).cast("INT")
-
 # COMMAND ----------
 
-# Limpeza dos campos textuais
+# Tratamento dos campos textuais
 
 colunas_textuais = [
     "numero_do_contribuinte",
@@ -116,73 +106,63 @@ for coluna in colunas_textuais:
 
 df_limpo = df_limpo.withColumn(
     "data_do_cadastramento",
-    F.coalesce(
-        F.to_date(
-            F.trim(
-                F.col("data_do_cadastramento")
-            ),
-            "dd/MM/yy"
-        ),
-        F.to_date(
-            F.trim(
-                F.col("data_do_cadastramento")
-            ),
-            "dd/MM/yyyy"
+    F.to_date(
+        F.expr(
+            """
+            try_to_timestamp(
+                trim(`data_do_cadastramento`),
+                'dd/MM/yy'
+            )
+            """
         )
     )
 )
 
 # COMMAND ----------
 
-# Campos inteiros
+# Todos os campos numéricos são convertidos
+# para DECIMAL para evitar erros de BIGINT.
 
-colunas_inteiras = [
+colunas_numericas = [
     "ano_do_exercicio",
     "numero_da_nl",
     "quantidade_de_esquinas_frentes",
-    "ano_da_construcao_corrigido",
-    "quantidade_de_pavimentos",
-    "ano_de_inicio_da_vida_do_contribuinte",
-    "mes_de_inicio_da_vida_do_contribuinte",
-    "fase_do_contribuinte",
-]
-
-for coluna in colunas_inteiras:
-    if coluna in df_limpo.columns:
-        df_limpo = df_limpo.withColumn(
-            coluna,
-            converter_inteiro(coluna)
-        )
-
-# COMMAND ----------
-
-# Campos decimais
-
-colunas_decimais = [
     "fracao_ideal",
     "area_do_terreno",
     "area_construida",
     "area_ocupada",
     "valor_do_m2_do_terreno",
     "valor_do_m2_de_construcao",
+    "ano_da_construcao_corrigido",
+    "quantidade_de_pavimentos",
     "testada_para_calculo",
     "fator_de_obsolescencia",
+    "ano_de_inicio_da_vida_do_contribuinte",
+    "mes_de_inicio_da_vida_do_contribuinte",
+    "fase_do_contribuinte",
 ]
 
-for coluna in colunas_decimais:
+for coluna in colunas_numericas:
     if coluna in df_limpo.columns:
         df_limpo = df_limpo.withColumn(
             coluna,
-            converter_decimal(coluna)
+            converter_numerico(coluna)
         )
 
 # COMMAND ----------
 
-# Garantia do tipo correto do ano de origem
+# Ano de origem do arquivo
 
 df_limpo = df_limpo.withColumn(
     "ano_arquivo",
-    F.col("ano_arquivo").cast("INT")
+    F.expr(
+        """
+        try_cast(
+            trim(cast(ano_arquivo AS STRING))
+            AS INT
+        )
+        """
+    )
 )
 
 # COMMAND ----------
@@ -253,7 +233,7 @@ df_limpo = (
 
 # COMMAND ----------
 
-# Seleção da estrutura final da Silver
+# Estrutura final da Silver
 
 colunas_silver = [
     "numero_do_contribuinte",
@@ -309,6 +289,15 @@ df_silver = df_limpo.select(
 
 # COMMAND ----------
 
+# Remove a tabela anterior para evitar conflito
+# com um schema antigo.
+
+spark.sql(
+    f"DROP TABLE IF EXISTS {TABELA_SILVER}"
+)
+
+# COMMAND ----------
+
 # Criação da tabela Silver
 
 (
@@ -327,7 +316,7 @@ print(
 
 # COMMAND ----------
 
-# Validação Bronze x Silver
+# Reconciliação Bronze x Silver
 
 total_silver = spark.table(
     TABELA_SILVER
@@ -407,7 +396,7 @@ display(df_qualidade)
 
 # COMMAND ----------
 
-# Distribuição por ano
+# Distribuição dos registros por ano
 
 df_por_ano = (
     spark.table(TABELA_SILVER)
