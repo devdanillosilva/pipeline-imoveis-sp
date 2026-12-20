@@ -1,15 +1,19 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 19 — Diagnóstico geográfico do ITBI enriquecido
-# MAGIC Análise retrospectiva. Nenhum bairro é alterado.
-# MAGIC A validação separa imóveis por SQL, mantendo todas as vendas do mesmo
-# MAGIC imóvel no mesmo grupo. Para modelagem, refazer os mapas em cada janela temporal.
+# MAGIC # 19 — Diagnóstico e enriquecimento geográfico
+# MAGIC Preserva a fato 18. O bairro sugerido é uma estimativa para análise.
+# MAGIC Referências do ITBI de 2019 até o ano anterior, sem preços nem dados futuros.
+# MAGIC Reserva cerca de 20% dos imóveis para medir concordância fora da amostra.
+# MAGIC Para validação do modelo, congelar as referências na data de corte do treino.
 
 # COMMAND ----------
 
 from pyspark.sql import functions as F, Window
 
 FONTE = "workspace.gold.fato_itbi_enriquecida_iptu"
+DESTINO = "workspace.gold.fato_itbi_enriquecida_geo"
+DIAG = "workspace.gold.diagnostico_geografico"
+INICIO, FIM = 2019, 2025
 MIN_IMOVEIS = 5
 MIN_DOMINANCIA = 0.90
 METODOS = ["cep_rua", "cep", "setor_quadra"]
@@ -31,13 +35,13 @@ def pct(n, d):
 
 fonte = spark.table(FONTE)
 sql = F.trim(c("numero_cadastro_sql"))
-cep = F.trim(c("cep_cadastral"))
+cep = F.trim(c("cep"))
 diverge = F.coalesce(c("flag_cep_divergente"), F.lit(False))
 base = fonte.select(
     "hash_conteudo", "ano_transacao",
     F.when(sql.rlike(r"^[0-9]{11}$"), sql).alias("imovel"),
     (F.coalesce(F.length(F.trim(c("bairro_cadastral"))), F.lit(0)) == 0).alias("ausente"),
-    normalizar("bairro_cadastral").alias("rotulo"),
+    normalizar("bairro").alias("rotulo"),
     normalizar("nome_logradouro").alias("rua"),
     normalizar("nome_de_logradouro_do_imovel_iptu").alias("rua_iptu"),
     F.when(cep.rlike(r"^[0-9]{8}$") & (cep != "00000000"), cep).alias("postal"),
@@ -87,95 +91,165 @@ display(base.groupBy("ano_transacao").agg(
 
 # COMMAND ----------
 
-# Cada imóvel dá no máximo um voto por método e chave.
-# Se houver rótulos conflitantes para o mesmo imóvel nessa chave, ele não vota.
-longo = base.select(
-    "hash_conteudo", "imovel", "rotulo", "ausente", "teste", "posterior",
-    F.explode(F.create_map(*[
-        item for nome in METODOS for item in (F.lit(nome), c(nome))
-    ])).alias("metodo", "chave")
-)
-chaves = ["metodo", "chave"]
-votos = (
-    longo.filter(~c("teste") & ~c("posterior") & c("chave").isNotNull()
-                 & c("rotulo").isNotNull())
-    .groupBy(*chaves, "imovel")
-    .agg(F.min("rotulo").alias("bairro_min"), F.max("rotulo").alias("bairro_max"))
-    .filter(c("bairro_min") == c("bairro_max"))
-    .groupBy(*chaves, "bairro_min").count()
-)
-janela = Window.partitionBy(*chaves)
-mapa = (
-    votos.withColumn("apoio", F.sum("count").over(janela))
-    .withColumn("bairros", F.count("*").over(janela))
-    .withColumn("ordem", F.row_number().over(
-        janela.orderBy(F.desc("count"), "bairro_min")))
-    .filter(c("ordem") == 1)
-    .withColumn("dominancia", c("count") / c("apoio"))
-    .withColumn("sugestao", F.when(
-        (c("apoio") >= MIN_IMOVEIS) & (c("dominancia") >= MIN_DOMINANCIA),
-        c("bairro_min")))
+# Limiares exploratórios. Não são probabilidades de acerto.
+# Restrição adicional para os casos com CEP divergente ou cadastro posterior.
+# Em 2019 não há treino anterior. Fora do período, apenas preservar a transação.
+def preparar_geo(base):
+    historico = (
+        base.filter(c("ano_transacao").between(INICIO, FIM - 1)
+                    & ~c("teste") & ~c("posterior") & ~c("diverge")
+                    & c("rotulo").isNotNull()
+                    & ~c("rotulo").isin("SEM BAIRRO", "NAO INFORMADO", "IGNORADO", "NULL"))
+        .select("imovel", "rotulo", "ano_transacao", *METODOS)
+        .withColumn("ano_alvo", F.explode(F.sequence(
+            c("ano_transacao").cast("int") + 1, F.lit(FIM))))
+    )
+
+    def abrir(df):
+        pares = [x for m in METODOS for x in (F.lit(m), c(m))]
+        return (df.select("*", F.explode(F.create_map(*pares)).alias("metodo", "chave"))
+                .filter(c("chave").isNotNull()))
+
+    # Um voto por imóvel em cada chave. Ignorar imóveis com rótulos conflitantes.
+    k = ["ano_alvo", "metodo", "chave"]
+    votos = (
+        abrir(historico).groupBy(*k, "imovel")
+        .agg(F.min("rotulo").alias("nome"), F.max("rotulo").alias("ultimo"))
+        .filter(c("nome") == c("ultimo"))
+        .groupBy(*k, "nome").count()
+    )
+    w = Window.partitionBy(*k)
+    mapa = (
+        votos.withColumn("apoio", F.sum("count").over(w))
+        .withColumn("n_bairros", F.count("*").over(w))
+        .withColumn("ordem", F.row_number().over(w.orderBy(F.desc("count"), "nome")))
+        .filter(c("ordem") == 1)
+        .withColumn("dominancia", c("count") / c("apoio"))
+        .filter((c("apoio") >= MIN_IMOVEIS) & (c("dominancia") >= MIN_DOMINANCIA))
+        .select(*k, F.struct("nome", "apoio", "dominancia", "n_bairros").alias("info"))
+    )
+    alvos = base.filter(
+        c("ano_transacao").between(INICIO + 1, FIM)
+        & ~c("posterior") & ~c("diverge")
+        & (c("ausente") | (c("teste") & c("rotulo").isNotNull()))
+    ).withColumn("ano_alvo", c("ano_transacao"))
+
+    sugestoes = (
+        abrir(alvos).join(mapa, k, "inner").groupBy("hash_conteudo")
+        .agg(*[F.first(F.when(c("metodo") == m, c("info")), ignorenulls=True)
+               .alias("ref_" + m) for m in METODOS])
+    )
+    refs = [c("ref_" + m) for m in METODOS]
+    nomes = F.array_distinct(F.filter(F.array(*[r["nome"] for r in refs]),
+                                      lambda x: x.isNotNull()))
+    return (
+        base.join(sugestoes, "hash_conteudo", "left")
+        .withColumn("conflito", F.size(nomes) > 1)
+        .withColumn("escolha", F.when(~c("conflito"), F.coalesce(*refs)))
+        .withColumn("metodo_geo", F.when(c("escolha").isNotNull(),
+            F.coalesce(*[F.when(c("ref_" + m).isNotNull(), F.lit(m)) for m in METODOS])))
+    )
+
+geo = preparar_geo(base)
+
+# COMMAND ----------
+
+# As sugestões para imóveis de teste ficam disponíveis somente para avaliação.
+extras = geo.select(
+    "hash_conteudo", "setor", "quadra", "lote", "digito", "setor_quadra",
+    F.when(c("ausente"), c("escolha.nome")).alias("bairro_sugerido_geo"),
+    F.when(c("ausente"), c("metodo_geo")).alias("metodo_bairro_geo"),
+    F.when(c("ausente"), c("escolha.apoio")).alias("apoio_imoveis_geo"),
+    F.when(c("ausente"), c("escolha.dominancia")).alias("dominancia_geo"),
+    (c("ausente") & c("conflito")).alias("flag_conflito_geo"),
+    (c("teste") & c("rotulo").isNotNull() & ~c("ausente") &
+     c("ano_transacao").between(INICIO + 1, FIM)).alias("flag_teste_geo"),
+    *[c("ref_" + m + ".nome").alias("_prev_" + m) for m in METODOS],
+    c("escolha.nome").alias("_prev_conjunto"), c("rotulo").alias("_real"),
+    c("ausente").alias("_ausente")
 )
 
 # COMMAND ----------
 
-# Perfil das chaves observadas no treino. Uma linha por método e chave.
-display(mapa.groupBy("metodo").agg(
-    F.count("*").alias("chaves"),
-    contar(c("bairros") == 1).alias("bairro_unico"),
-    contar(c("bairros") > 1).alias("varios_bairros"),
-    F.max("bairros").alias("max_bairros"),
-    F.count("sugestao").alias("chaves_aprovadas")
-).orderBy("metodo"))
+# Materializar somente o resultado intermediário compacto para evitar recalcular
+# as janelas em cada ação. O nome exclusivo evita colisões entre execuções.
+from uuid import uuid4
+TEMP = "workspace.gold.tmp_geo_" + uuid4().hex
+print(f"Tabela temporária desta execução: {TEMP}")
+
+def diagnosticar(d):
+    teste = c("flag_teste_geo")
+    medidas = [F.count("*").alias("total"), contar(c("_ausente")).alias("sem_bairro_antes"),
+               contar(teste).alias("teste"), contar(c("flag_conflito_geo")).alias("conflitos")]
+    for m in METODOS + ["conjunto"]:
+        prev = c("_prev_" + m)
+        medidas.extend([
+            contar(teste & prev.isNotNull()).alias(m + "_avaliados"),
+            contar(teste & (prev == c("_real"))).alias(m + "_acertos"),
+            contar(c("_ausente") & prev.isNotNull()).alias(m + "_candidatos")
+        ])
+    return d.groupBy("ano_transacao").agg(*medidas)
+
+def validar(df):
+    original = F.coalesce(F.length(F.trim("bairro_cadastral")), F.lit(0)) > 0
+    r = df.agg(
+        F.count("*").alias("total"), F.countDistinct("hash_conteudo").alias("hashes"),
+        contar(original & ~c("bairro_geo").eqNullSafe(c("bairro_cadastral"))).alias("alterados"),
+        contar(c("bairro_sugerido_geo").isNotNull()).alias("recuperados"),
+        contar(c("bairro_geo").isNull()).alias("restantes")
+    ).first()
+    if (r.total != controle.total or r.hashes != r.total or r.alterados
+            or r.recuperados + r.restantes != controle.sem_bairro):
+        raise ValueError(f"Falha de reconciliação: {r.asDict()}")
+    return r
 
 # COMMAND ----------
 
-# Aplicar o mesmo mapa ao teste e aos ausentes. Não usar cadastros posteriores.
-# O potencial estimado usa apenas os votos de treino, sem reajuste na base inteira.
-avaliar = (
-    longo.filter(c("ausente") | (c("teste") & c("rotulo").isNotNull() & ~c("posterior")))
-    .join(mapa.select(*chaves, "sugestao"), chaves, "left")
-    .groupBy("hash_conteudo", "rotulo", "ausente", "posterior")
-    .agg(*[F.max(F.when(c("metodo") == nome, c("sugestao"))).alias(nome)
-           for nome in METODOS])
-)
-# Quando métodos aprovados discordam, a regra conjunta se abstém.
-opcoes = F.array_distinct(F.filter(F.array(*METODOS), lambda x: x.isNotNull()))
-avaliar = avaliar.withColumn("opcoes", opcoes).withColumn(
-    "conjunto", F.when(F.size("opcoes") == 1, F.get("opcoes", 0))
-)
-metricas = [
-    contar(c("ausente")).alias("ausentes"),
-    contar(~c("ausente")).alias("teste"),
-    contar(c("ausente") & ~c("posterior") & (F.size("opcoes") > 1)).alias("conflitos")
-]
-for nome in METODOS + ["conjunto"]:
-    candidato = c(nome).isNotNull() & ~c("posterior")
-    metricas.extend([
-        contar(candidato & c("ausente")).alias(nome + "_potencial"),
-        contar(candidato & ~c("ausente")).alias(nome + "_testados"),
-        contar(candidato & ~c("ausente") & (c(nome) == c("rotulo"))).alias(nome + "_acertos")
-    ])
-
-resultado = avaliar.agg(*metricas).first().asDict()
-if resultado["ausentes"] != controle.sem_bairro:
-    raise ValueError("O total de bairros ausentes mudou durante a análise.")
-if not resultado["teste"]:
-    raise ValueError("Sem amostra de teste para avaliar os métodos.")
+extras.write.format("delta").mode("errorifexists").saveAsTable(TEMP)
+try:
+    aux = spark.table(TEMP)
+    dados = fonte.join(aux, "hash_conteudo", "left")
+    anual = diagnosticar(dados)
+    linhas = anual.collect()
+    if sum(r.total for r in linhas) != controle.total:
+        raise ValueError("A junção modificou o total de transações.")
+    saida = (
+        dados.withColumn("bairro_geo", F.when(c("_ausente"), c("bairro_sugerido_geo"))
+                         .otherwise(c("bairro_cadastral")))
+        .withColumn("origem_bairro_geo",
+                    F.when(~c("_ausente"), c("origem_bairro"))
+                    .when(c("bairro_sugerido_geo").isNotNull(), F.lit("INFERIDO"))
+                    .otherwise("AUSENTE"))
+        .withColumn("data_carga_geo", F.current_timestamp())
+        .drop("_real", "_ausente", *["_prev_" + m for m in METODOS + ["conjunto"]])
+    )
+    antes = validar(saida)
+    saida.write.format("delta").mode("overwrite").saveAsTable(DESTINO)
+    depois = validar(spark.table(DESTINO))
+    if antes != depois:
+        raise ValueError("A gravação alterou o resumo.")
+    spark.createDataFrame(linhas, anual.schema).write.format("delta").mode("overwrite").saveAsTable(DIAG)
+finally:
+    spark.sql(f"DROP TABLE IF EXISTS {TEMP}")
 
 # COMMAND ----------
 
-print("DIAGNÓSTICO GEOGRÁFICO")
-print(f"Transações: {controle.total:,}")
-print(f"Sem bairro cadastral: {controle.sem_bairro:,}")
-print(f"Teste com bairro conhecido: {resultado['teste']:,}")
-print(f"Limiares exploratórios: {MIN_IMOVEIS} imóveis e {MIN_DOMINANCIA:.0%} de dominância")
-for nome in METODOS + ["conjunto"]:
-    n = resultado[nome + "_testados"]
-    a = resultado[nome + "_acertos"]
-    p = resultado[nome + "_potencial"]
-    print(f"{nome} | candidatos: {p:,} | teste: {n:,} | acertos: {a:,} | "
-          f"concordância: {pct(a,n)} | cobertura do teste: {pct(n,resultado['teste'])}")
-print(f"Ausentes com sugestões conflitantes: {resultado['conflitos']:,}")
-print(f"Sem sugestão conjunta: {controle.sem_bairro - resultado['conjunto_potencial']:,}")
-print("Análise concluída. Nenhuma tabela foi modificada.")
+display(spark.table(DIAG).orderBy("ano_transacao"))
+def soma(nome):
+    return sum(r[nome] for r in linhas)
+
+print("DIAGNÓSTICO E ENRIQUECIMENTO GEOGRÁFICO")
+print(f"Transações: {depois.total:,}")
+print(f"Sem bairro antes: {controle.sem_bairro:,}")
+print(f"Teste com bairro conhecido: {soma('teste'):,}")
+for m in METODOS + ["conjunto"]:
+    n = soma(m + "_avaliados")
+    a = soma(m + "_acertos")
+    print(f"{m} | candidatos: {soma(m + '_candidatos'):,} | avaliados: {n:,} | "
+          f"concordância: {pct(a,n)} | cobertura do teste: {pct(n,soma('teste'))}")
+print(f"Conflitos sem preenchimento: {soma('conflitos'):,}")
+print(f"Bairros inferidos: {depois.recuperados:,}")
+print(f"Sem bairro após: {depois.restantes:,}")
+print(f"Cobertura final: {pct(depois.total - depois.restantes, depois.total)}")
+print(f"Fato geográfica: {DESTINO}")
+print(f"Diagnóstico: {DIAG}")
