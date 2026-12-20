@@ -205,7 +205,7 @@ def validar(df):
 
 # COMMAND ----------
 
-extras.write.format("delta").mode("errorifexists").saveAsTable(TEMP)
+extras.write.format("delta").mode("overwrite").saveAsTable(TEMP)
 try:
     aux = spark.table(TEMP)
     dados = fonte.join(aux, "hash_conteudo", "left")
