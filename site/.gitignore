@@ -1,0 +1,4 @@
+*.joblib
+*.pkl
+*.json
+!modelo/ridge.json

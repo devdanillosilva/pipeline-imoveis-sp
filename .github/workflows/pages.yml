@@ -1,0 +1,41 @@
+name: Publicar calculadora
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['site/index.html', 'site/modelo/ridge.json', '.github/workflows/pages.yml']
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verificar modelo e preparar site
+        run: |
+          python - <<'PYTHON'
+          import json
+          with open('site/modelo/ridge.json', encoding='utf8') as f:
+              m = json.load(f)
+          assert set(m) == {'id','intercepto','pesos','idade','categorias'}
+          assert m['id'] == '44f24bf2b60e46cb90574ae0dbece5ec'
+          PYTHON
+          mkdir -p _public/modelo
+          cp site/index.html _public/
+          cp site/modelo/ridge.json _public/modelo/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _public
+      - id: publish
+        uses: actions/deploy-pages@v4

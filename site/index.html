@@ -1,0 +1,101 @@
+<!doctype html><html lang=pt-BR><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Régua SP · Apartamentos</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6fd;color:#0c1932;font:16px/1.45 Arial,sans-serif}main{max-width:1100px;margin:auto;padding:4vw 22px}header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}b{color:#154fcd}h1{font-size:clamp(34px,5vw,62px);line-height:1.04;letter-spacing:-.05em;margin:38px 0 14px}p{margin:0 0 22px}small{color:#536986}section{display:grid;grid-template-columns:1.15fr 1fr;gap:20px}form,article{border-radius:24px;background:white;padding:clamp(18px,3vw,34px)}form{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{background:#0a1937;color:#fff}article small{color:#b4cfff}label{font-size:14px;font-weight:bold;display:block;min-width:0}input,select,button,.file{font:inherit;font-size:16px;padding:12px;border-radius:10px;border:1px solid #bdcce2;background:white;color:#10234a;width:100%;margin-top:5px}button,.file{background:#164ec9;color:white;border:0;cursor:pointer;font-weight:bold}.file{width:auto;margin:0}button:disabled{background:#c4d4f2;color:#394a70;cursor:default}.wide,button{grid-column:1/-1}output{display:block;font-size:clamp(32px,4vw,48px);font-weight:bold;letter-spacing:-.04em;margin:12px 0}hr{border:none;border-top:1px solid #354767;margin:24px 0}#status{color:#1747aa;font-size:14px;margin-top:14px}#obs{font-size:15px;color:#dbeaff}footer{margin-top:20px} @media(max-width:740px){section{grid-template-columns:1fr}}@media(max-width:410px){form{grid-template-columns:1fr}}main{padding-top:28px}h1{margin-top:24px}form{grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}article{min-width:0;align-self:start}#address{color:#1747aa}#card{background:white;color:#091934;padding:20px;border-radius:16px;margin:20px -8px}h2{font-size:20px;margin:0 0 12px}#track{position:relative;margin:60px 0 12px;display:grid;grid-template-columns:22fr 28fr 28fr 22fr;gap:4px}#track i{height:9px;border-radius:3px;background:#bad7ff}#track i:nth-child(2){background:#72b1ff}#track i:nth-child(3){background:#2266df}#track i:nth-child(4){background:#102f70}#pin{position:absolute;left:var(--pos);border-radius:50%;top:-4px;width:17px;height:17px;background:#081326;border:3px solid white;box-shadow:0 0 0 1px #102f70;transform:translateX(-50%)}#tag{position:absolute;bottom:22px;left:clamp(70px,var(--pos),100% - 70px);transform:translateX(-50%);background:#081326;color:white;padding:6px 9px;border-radius:6px;font-size:14px;white-space:nowrap}#bounds{display:flex;justify-content:space-around;font-size:14px;font-weight:bold}#compare{font-size:15px;margin:16px 0}summary{cursor:pointer;color:#164ec9;font-weight:bold}details{font-size:14px}#card small{color:#475d80}#obs{font-size:13px}button:hover:enabled{background:#0b3898}input,select{min-width:0;font-weight:400}section>*{min-width:0}@media(max-width:500px){form{grid-template-columns:1fr}#card{padding:14px}#bounds{font-size:13px}}</style>
+<main><header><b>RÉGUA SP　 /　 INSPER</b><label class=file id=manual style="display:none">Carregar ridge.json<input hidden id=file type=file accept=".json"></label></header>
+<div id=status role=status>Carregando o modelo…</div>
+<h1>Quanto vale o apartamento?</h1><p>Estimativa histórica do preço declarado em São Paulo · Modelo Ridge</p>
+<section><form id=form>
+<label>Área construída (m²)<input id=area type=number required min=1 step=any value=80></label>
+<label>Idade no período (anos)<input id=age type=number min=0 max=500 placeholder="Desconhecida"></label>
+<label>CEP<input id=cep autocomplete=postal-code required inputmode=numeric pattern="[0-9]{5}-?[0-9]{3}" placeholder="00000-000"></label>
+<label>Mês de referência<input id=month required type=month min="2019-01" max="2025-12" value="2025-12"></label>
+<small class=wide id=address role=status>O ViaCEP recebe apenas o CEP. Consulta para São Paulo capital.</small><label class=wide>Bairro cadastral · editável<input id=bairro list=lista placeholder="Opcional"><datalist id=lista></datalist></label>
+<label class=wide>Padrão cadastral<select id=padrao><option value="">Desconhecido</option></select></label>
+<label>Setor fiscal<input id=setor inputmode=numeric pattern="[0-9]{3}" placeholder="3 dígitos"></label>
+<label>Quadra fiscal<input id=quadra inputmode=numeric pattern="[0-9]{3}" placeholder="3 dígitos"></label>
+<small class=wide>Setor e quadra são os dois primeiros blocos de três dígitos do SQL do imóvel. Informe a área construída cadastral.</small>
+<label class=wide>Preço anunciado em R$ (opcional)<input type=number min=1 max=999999999 step=any id=ask placeholder="Ex. 900000"></label><button id=run disabled>Estimar preço</button></form>
+<article aria-live=polite><small id=when>VALOR DECLARADO ESTIMADO</small><output id=price>R$ —</output><p id=m2>Preencha os dados ao lado.</p><div id=card><h2>Faixa de referência</h2><small id=legend>Estime o preço para ver a régua.</small>
+<div id=gauge hidden><div id=track aria-hidden=true><i></i><i></i><i></i><i></i><span id=pin></span><strong id=tag></strong></div>
+<div id=bounds><span id=low></span><span id=high></span></div><div id=compare></div></div>
+<details><summary>Como interpretar a faixa?</summary>Os limites dividem a previsão por 1 + 18,36% e 1 − 18,36%. São valores declarados que teriam erro relativo de até 18,36% para essa previsão. A referência usa o erro absoluto percentual mediano de 2025, sem garantia de cobertura individual. Não representa vendas do bairro. O marcador para nas pontas quando o preço sai da escala.</details></div><div id=obs></div><hr><small>AVALIAÇÃO HISTÓRICA · 2025</small><h2>18,36% de erro mediano</h2><p>Em 64.175 vendas, 53,37% das estimativas ficaram a até 20% do valor declarado.</p><small>Essas métricas descrevem o conjunto de teste. O erro deste apartamento pode ser maior. A estimativa não é um laudo nem uma cotação atual.</small></article></section>
+<footer><small>Treino 2019–2023 · Validação 2024 · Teste 2025. Comparação com o anúncio informado, sem atualização monetária. A área e a localização influenciam a previsão.</small></footer></main>
+<script>
+const $=id=>document.getElementById(id),v=id=>$(id).value.trim(),br=x=>x.toLocaleString('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:0});
+let model,estimate=0,seq=0,controller,autoB=false,timer;
+function draw(){
+ if(!estimate)return;
+ const p=estimate,x=+v('ask'),a=x>0?x:p,l=p/1.183607,h=p/.816393;
+ $('gauge').hidden=false;
+ $('low').textContent=br(l);$('high').textContent=br(h);
+ $('track').style.setProperty('--pos',Math.max(1,Math.min(99,22+56*(a-l)/(h-l)))+'%');
+ $('tag').textContent=br(a);
+ $('legend').textContent=x>0?'Marcador do preço anunciado':'Marcador da estimativa Ridge';
+ const pct=Math.abs(100*(a/p-1)).toLocaleString('pt-BR',{maximumFractionDigits:1});
+ $('compare').textContent=x>0?(a<l?'Abaixo da faixa':a>h?'Acima da faixa':'Dentro da faixa')+' · '+(a===p?'igual à estimativa':pct+'% '+(a>p?'acima':'abaixo')+' da estimativa.'):'Informe o preço anunciado para comparar.';
+}
+$('bairro').oninput=()=>autoB=false;
+$('cep').oninput=()=>{
+ const el=$('cep'),n=++seq,d=el.value.replace(/[^0-9]/g,'').slice(0,8),out=$('address');
+ clearTimeout(timer);controller?.abort();
+ if(autoB){$('bairro').value='';autoB=false}
+ el.value=d.length>5?d.slice(0,5)+'-'+d.slice(5):d;
+ el.setCustomValidity('');out.textContent='Informe os oito dígitos do CEP de São Paulo capital.';
+ if(d.length!==8)return;
+ el.setCustomValidity('Aguarde a consulta do CEP.');out.textContent='Consultando ViaCEP…';
+ timer=setTimeout(async()=>{
+ const c=controller=new AbortController(),stop=setTimeout(()=>c.abort(),5000);
+ try{
+ const res=await fetch('https://viacep.com.br/ws/'+d+'/json/',{signal:c.signal,referrerPolicy:'no-referrer'});
+ if(!res.ok)throw Error();
+ const b=await res.json();if(n!==seq)return;
+ if(String(b.erro)==='true'){out.textContent='CEP não encontrado. Confira os dígitos.';el.setCustomValidity(out.textContent);return}
+ if(!b.localidade||!b.uf)throw Error();
+ if(b.uf!=='SP'||b.localidade!=='São Paulo'){out.textContent='CEP de '+b.localidade+'. O modelo cobre apenas São Paulo capital.';el.setCustomValidity(out.textContent);return}
+ el.setCustomValidity('');
+ out.textContent=[b.logradouro,b.bairro,'São Paulo / SP'].filter(Boolean).join(' · ')+' — Confira o bairro cadastral.';
+ if(!v('bairro')&&b.bairro){$('bairro').value=b.bairro;autoB=true}
+ }catch{if(n===seq){el.setCustomValidity('');out.textContent='ViaCEP indisponível. Confirme se o CEP é da capital e digite o bairro manualmente.'}}
+ finally{clearTimeout(stop)}
+ },300)
+};
+function reset(){estimate=0;$('gauge').hidden=true;$('legend').textContent='Estime o preço para ver a régua.';$('price').textContent='R$ —';$('m2').textContent='';$('obs').textContent='';$('when').textContent='VALOR DECLARADO ESTIMADO'}
+$('form').oninput=e=>e.target.id==='ask'?draw():reset();
+const nums=['area_m2','log_area','idade_anos','idade_ausente','meses_desde_2019','mes_seno','mes_cosseno'],cats=['padrao','cep5','setor_fiscal','setor_quadra_fiscal','bairro_itbi'];
+async function carregar(arquivo){
+ reset();model=null;$('run').disabled=true;
+ try{
+ let m;
+ if(arquivo) m=JSON.parse(await arquivo.text());
+ else {
+   const r=await fetch('./modelo/ridge.json',{cache:'no-store'});
+   if(!r.ok) throw Error();
+   m=await r.json();
+ }
+ if(m.id!=='44f24bf2b60e46cb90574ae0dbece5ec'||![m.idade,m.intercepto,...nums.map(k=>m.pesos[k])].every(Number.isFinite)||!cats.every(k=>Object.keys(m.categorias[k]).length&&Object.values(m.categorias[k]).every(Number.isFinite)))throw Error();
+ for(let [id,k] of [['lista','bairro_itbi'],['padrao','padrao']]){
+ $(id).replaceChildren();if(id==='padrao')$(id).append(new Option('Desconhecido',''));
+ for(let x of Object.keys(m.categorias[k]).sort())if(!x.startsWith('__'))$(id).append(new Option(x,x))}
+ $('manual').style.display='none';model=m;$('run').disabled=false;$('status').textContent='Ridge carregado · execução '+m.id.slice(0,8)+' · processamento local';
+ }catch{
+ $('manual').style.display='block';
+ $('status').textContent=arquivo?'JSON incompatível. Confira a execução 44f24bf2.':location.protocol==='file:'?'Abra pelo servidor local ou escolha o JSON manualmente.':'Não foi possível abrir modelo/ridge.json. Verifique o arquivo ou carregue manualmente.';
+ }
+};
+$('file').onchange=e=>carregar(e.target.files[0]);
+carregar();
+$('form').onsubmit=e=>{
+ e.preventDefault();if(innerWidth<=740)$('card').parentElement.scrollIntoView({behavior:'smooth'});reset();if(!model)return;
+ const a=+v('area'),[y,t]=v('month').split('-').map(Number),ang=2*Math.PI*(t-1)/12,s=v('setor'),q=v('quadra'),cp=v('cep').replace('-','').slice(0,5);
+ if(!cp||cp==='00000'||(q&&!s)||s==='000'||y<2019||y>2025){$('obs').textContent='Confira CEP, setor, quadra e mês.';return}
+ const n=[a,Math.log(a),v('age')===''?model.idade:+v('age'),Number(v('age')===''),(y-2019)*12+t-1,Math.sin(ang),Math.cos(ang)];
+ let z=model.intercepto+nums.reduce((r,k,i)=>r+Math.fround(n[i])*model.pesos[k],0);
+ let bairro=v('bairro').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Z0-9]+/g,' ').trim();
+ if(['NULL','NONE','NAN','SEM BAIRRO','NAO INFORMADO','IGNORADO'].includes(bairro))bairro='';
+ const vals=[v('padrao'),cp,s,q?s+q:'',bairro],notes=[];
+ cats.forEach((k,i)=>{let d=model.categorias[k],x=vals[i],key=!x?'__AUSENTE__':Object.hasOwn(d,x)?x:'__OUTROS__';if(key.startsWith('__'))notes.push(['padrão','CEP','setor','quadra','bairro'][i]);z+=d[key]??0});
+ const r=Math.exp(z);if(!Number.isFinite(r)||r<=0){$('obs').textContent='Revise os valores informados.';return}
+ estimate=r;draw();$('price').textContent=br(r);$('when').textContent='ESTIMATIVA · '+String(t).padStart(2,'0')+'/'+y;$('m2').textContent=br(r/a)+' por m²';
+ $('obs').textContent=[v('age')===''?'Idade imputada de '+model.idade+' anos.':'',notes.length?'Ausente ou agrupado: '+notes.join(', ')+'. A estimativa pode perder precisão.':'',a<35||a>552?'Área fora do intervalo P1–P99 de treino.':''].join(' ');
+}
+</script></html>

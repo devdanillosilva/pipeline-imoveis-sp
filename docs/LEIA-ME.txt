@@ -1,0 +1,7 @@
+Régua SP | Protótipo acadêmico
+1. No Databricks, importe exportar_ridge.py como notebook independente. Execute no mesmo ambiente do notebook 22 e somente com o seu próprio modelo. Não precisa treinar novamente.
+2. Baixe ridge.json da pasta indicada ao final. Guarde em Downloads, fora do repositório. Não envie modelo.joblib para o GitHub.
+3. Abra site/index.html no navegador, carregue o JSON e informe os dados cadastrais. O modelo fica em memória até recarregar a página.
+4. Para publicar, copie site/ e .github/workflows/pages.yml para a raiz do projeto. Se já existir uma configuração do Pages, revise-a antes para evitar substituir outro site. Em Settings > Pages, selecione GitHub Actions. Faça commit na main. Apenas o HTML será publicado. O visitante precisa carregar o arquivo local.
+5. Sem Pages no plano privado, use um repositório público separado com apenas index.html e escolha Deploy from a branch > main > /(root).
+6. O período até 2025 é histórico. Sem busca de endereços, preços atuais ou intervalos calibrados. O teste de 2025 é uma referência do conjunto inteiro. Um SQL incompleto limita a informação de localização. Para acesso sem JSON, implementar inferência em servidor privado.
